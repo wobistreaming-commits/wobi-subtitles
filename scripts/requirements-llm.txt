@@ -1,0 +1,3 @@
+# Lightweight dependencies for Gemini / OpenRouter waterfall + VTT processing
+# No external SDK bloat — pure HTTPS REST via requests for fast installs & full timeout/backoff control
+requests>=2.32.3,<3.0
