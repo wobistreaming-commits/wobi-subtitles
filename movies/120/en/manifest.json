@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "tmdb_id": 120,
+  "type": "movie",
+  "language": "en",
+  "updated_at": "2027-01-01T15:20:21.409Z",
+  "candidates": [
+    {
+      "id": "idx_1",
+      "file": "1_webdl.vtt",
+      "label": "English · WEB-DL #1",
+      "release_name": "The.Lord.of.the.Rings.The.Fellowship.of.the.Ring.2001.WEBRip.Amazon",
+      "source_tag": "WEB-DL",
+      "score": 84,
+      "cue_count": 1746,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/120/en/1_webdl.vtt"
+    },
+    {
+      "id": "idx_0",
+      "file": "2_bluray.vtt",
+      "label": "English · BluRay #1",
+      "release_name": "The.Lord.of.the.Rings.The.Fellowship.of.the.Ring.2001.EXTENDED.2160p.UHD.BluRay.x265.10bit.HDR.DDP5.1-RARBG.en",
+      "source_tag": "BluRay",
+      "score": 44,
+      "cue_count": 1621,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/120/en/2_bluray.vtt"
+    },
+    {
+      "id": "idx_2",
+      "file": "3_bluray.vtt",
+      "label": "English · BluRay #2",
+      "release_name": "The.Lord.of.the.Rings.The.Fellowship.of.the.Ring.EXTENDED.2001.1080p.BrRip.x264.YIFY",
+      "source_tag": "BluRay",
+      "score": 44,
+      "cue_count": 1911,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/120/en/3_bluray.vtt"
+    },
+    {
+      "id": "idx_6",
+      "file": "4_bluray.vtt",
+      "label": "English · BluRay #3",
+      "release_name": "The.Fellowship.of.the.Ring.2001.Extended.Bluray.1080p.DTS-HD-6.1.x264-Grym",
+      "source_tag": "BluRay",
+      "score": 44,
+      "cue_count": 1783,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/120/en/4_bluray.vtt"
+    },
+    {
+      "id": "idx_9",
+      "file": "5_bluray.vtt",
+      "label": "English · BluRay #4",
+      "release_name": "LOTR.The.Fellowship.of.the.Ring.2001.EXTENDED.720p.BluRay.X264-AMIABLE",
+      "source_tag": "BluRay",
+      "score": 42,
+      "cue_count": 42,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/120/en/5_bluray.vtt"
+    }
+  ]
+}
