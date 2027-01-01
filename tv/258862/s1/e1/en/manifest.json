@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "tmdb_id": 258862,
+  "type": "tv",
+  "season": 1,
+  "episode": 1,
+  "language": "en",
+  "updated_at": "2027-01-01T14:49:27.569Z",
+  "candidates": [
+    {
+      "id": "idx_1",
+      "file": "1_webdl.vtt",
+      "label": "English · WEB-DL #1",
+      "release_name": "Sacred.Jewel.S01E01.Episode.1.1080p.AMZN.WEB-DL.DD+2.0.H.264-CPTN5DW",
+      "source_tag": "WEB-DL",
+      "score": 90,
+      "cue_count": 639,
+      "removed_watermarks": 1,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/258862/s1/e1/en/1_webdl.vtt"
+    },
+    {
+      "id": "idx_0",
+      "file": "2_release.vtt",
+      "label": "English · Release #1",
+      "release_name": "[𝐜𝐅𝐩𝐑] 𝐒𝐀𝐂𝐑𝐄𝐃 𝐉𝐄𝐖𝐄𝐋 𝐒𝟎𝟏𝐄𝟎𝟏 (𝟐𝟎𝟐𝟔) 𝐏𝐑𝐈𝐌𝐄 𝐀𝐌𝐙𝐍 𝐖𝐄𝐁",
+      "source_tag": "Release",
+      "score": 20,
+      "cue_count": 639,
+      "removed_watermarks": 1,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/258862/s1/e1/en/2_release.vtt"
+    }
+  ]
+}
