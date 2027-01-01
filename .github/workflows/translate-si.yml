@@ -119,6 +119,12 @@ jobs:
             pip install -r scripts/requirements-cpu.txt
           fi
 
+      - name: Sync latest branch before translating
+        shell: bash
+        run: |
+          git fetch origin "${{ github.ref_name }}" || true
+          git pull --ff-only origin "${{ github.ref_name }}" || true
+
       - name: Translate English VTT subtitles to Sinhala
         shell: bash
         env:
@@ -151,6 +157,8 @@ jobs:
 
       - name: Commit and push translated Sinhala subtitles
         shell: bash
+        env:
+          FORCE_RETRANSLATE: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.force_retranslate) || 'false' }}
         run: |
           git config user.name "wobi-subtitles-bot"
           git config user.email "wobi-subtitles-bot@users.noreply.github.com"
@@ -164,12 +172,23 @@ jobs:
 
           git commit -m "chore(subtitles): auto-translate Sinhala subtitles [skip ci]"
 
-          # Retry push in case the Supabase Edge Function committed a new EN subtitle during translation
+          # On normal runs keep already-pushed origin/main si/ files (-X ours); on force runs prefer newly translated files (-X theirs)
+          if [[ "$FORCE_RETRANSLATE" == "true" ]]; then
+            REBASE_STRATEGY="theirs"
+          else
+            REBASE_STRATEGY="ours"
+          fi
+
+          # Retry push in case another run or the Supabase Edge Function pushed during translation
           for attempt in 1 2 3; do
-            if git pull --rebase --autostash origin "${{ github.ref_name }}" && git push origin "HEAD:${{ github.ref_name }}"; then
-              echo "Successfully pushed Sinhala subtitles on attempt $attempt."
+            git rebase --abort 2>/dev/null || true
+            if git fetch origin "${{ github.ref_name }}" \
+              && git pull --rebase --autostash -X "$REBASE_STRATEGY" origin "${{ github.ref_name }}" \
+              && git push origin "HEAD:${{ github.ref_name }}"; then
+              echo "Successfully pushed Sinhala subtitles on attempt $attempt (strategy=$REBASE_STRATEGY)."
               exit 0
             fi
+            git rebase --abort 2>/dev/null || true
             echo "Push conflict on attempt $attempt; retrying..."
             sleep $((attempt * 3))
           done
