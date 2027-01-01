@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "tmdb_id": 238,
+  "type": "movie",
+  "language": "si",
+  "updated_at": "2027-01-01T15:19:05Z",
+  "candidates": [
+    {
+      "id": "idx_1",
+      "file": "1_bluray.vtt",
+      "label": "Sinhala · BluRay #1",
+      "release_name": "The.Godfather.1972.1080p.BluRay.AV1.DDP.5.1-dAV1nci (Full English, Corrected, No SDH 2h 55m 28s rip) 2.0",
+      "source_tag": "BluRay",
+      "score": 44,
+      "cue_count": 1311,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/238/si/1_bluray.vtt"
+    }
+  ]
+}

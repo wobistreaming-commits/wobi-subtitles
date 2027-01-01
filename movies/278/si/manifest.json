@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "tmdb_id": 278,
+  "type": "movie",
+  "language": "si",
+  "updated_at": "2027-01-01T15:21:26Z",
+  "candidates": [
+    {
+      "id": "idx_2",
+      "file": "1_bluray.vtt",
+      "label": "Sinhala · BluRay #1",
+      "release_name": "The.Shawshank.Redemption.1994.2160p.UHD.BluRay.x265.10bit.HDR.DTS-HD.MA.5.1-RARBG.en",
+      "source_tag": "BluRay",
+      "score": 44,
+      "cue_count": 1802,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/278/si/1_bluray.vtt"
+    }
+  ]
+}
