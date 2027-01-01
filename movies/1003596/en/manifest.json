@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "tmdb_id": 1003596,
+  "type": "movie",
+  "language": "en",
+  "updated_at": "2027-01-01T15:19:16.421Z",
+  "candidates": [
+    {
+      "id": "idx_2",
+      "file": "1_webrip.vtt",
+      "label": "English · WEBRip #1",
+      "release_name": "Avengers.Doomsday.2026.1080p.Multi[Hindi-English-Tamil-Telugu].AAC.WEBRip.h264.Esub",
+      "source_tag": "WEBRip",
+      "score": 74,
+      "cue_count": 1850,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/1003596/en/1_webrip.vtt"
+    },
+    {
+      "id": "idx_5",
+      "file": "2_webrip.vtt",
+      "label": "English · WEBRip #2",
+      "release_name": "Doomsday.Avengers.2026.1080p.WEBRip.x264.AAC-[YTS.GG - YTS.BZ]",
+      "source_tag": "WEBRip",
+      "score": 74,
+      "cue_count": 1182,
+      "removed_watermarks": 2,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/1003596/en/2_webrip.vtt"
+    },
+    {
+      "id": "idx_6",
+      "file": "3_bluray.vtt",
+      "label": "English · BluRay #1",
+      "release_name": "Avengers.Doomsday.2026.720p.1080p.BluRay.x264.en - Rienich",
+      "source_tag": "BluRay",
+      "score": 48,
+      "cue_count": 1458,
+      "removed_watermarks": 2,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/1003596/en/3_bluray.vtt"
+    },
+    {
+      "id": "idx_1",
+      "file": "4_release.vtt",
+      "label": "English · Release #1",
+      "release_name": "Avengers Doomsday.English",
+      "source_tag": "Release",
+      "score": 26,
+      "cue_count": 1315,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/1003596/en/4_release.vtt"
+    },
+    {
+      "id": "idx_7",
+      "file": "5_release.vtt",
+      "label": "English · Release #2",
+      "release_name": "Avengers.Doomsday.2026.V4.1080p.English",
+      "source_tag": "Release",
+      "score": 26,
+      "cue_count": 1634,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/1003596/en/5_release.vtt"
+    }
+  ]
+}
