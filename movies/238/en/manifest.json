@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "tmdb_id": 238,
+  "type": "movie",
+  "language": "en",
+  "updated_at": "2027-01-01T14:56:31.249Z",
+  "candidates": [
+    {
+      "id": "idx_1",
+      "file": "1_bluray.vtt",
+      "label": "English · BluRay #1",
+      "release_name": "The.Godfather.1972.1080p.BluRay.AV1.DDP.5.1-dAV1nci (Full English, Corrected, No SDH 2h 55m 28s rip) 2.0",
+      "source_tag": "BluRay",
+      "score": 44,
+      "cue_count": 1311,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/238/en/1_bluray.vtt"
+    },
+    {
+      "id": "idx_5",
+      "file": "2_bluray.vtt",
+      "label": "English · BluRay #2",
+      "release_name": "The Godfather (1972) (2160p BluRay x265 HEVC 10bit HDR AAC 5.1 Tigole)",
+      "source_tag": "BluRay",
+      "score": 44,
+      "cue_count": 1992,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/238/en/2_bluray.vtt"
+    },
+    {
+      "id": "idx_6",
+      "file": "3_bluray.vtt",
+      "label": "English · BluRay #3",
+      "release_name": "The.Godfather.1972.REMASTERED.1080p.BluRay.x265-RARBG",
+      "source_tag": "BluRay",
+      "score": 44,
+      "cue_count": 1331,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/238/en/3_bluray.vtt"
+    },
+    {
+      "id": "idx_7",
+      "file": "4_bluray.vtt",
+      "label": "English · BluRay #4",
+      "release_name": "The.Godfather.Part.I.1972.The.Coppola.Restoration.UNCUT.720p.BluRay.x264-iLLUSiON",
+      "source_tag": "BluRay",
+      "score": 42,
+      "cue_count": 112,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/238/en/4_bluray.vtt"
+    }
+  ]
+}
