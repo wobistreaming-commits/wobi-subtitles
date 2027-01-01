@@ -1,0 +1,180 @@
+name: Auto-Translate Subtitles to Sinhala (Wobi)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'movies/**/en/*.vtt'
+      - 'tv/**/en/*.vtt'
+      - 'movies/**/en/manifest.json'
+      - 'tv/**/en/manifest.json'
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: 'Translation engine (auto = LLM waterfall if secrets set, else offline NLLB-200 CT2)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - nllb_ct2
+          - gemini
+          - openrouter
+      target_path:
+        description: 'Optional repo-relative path to a single en/ folder or .vtt file (leave empty for all missing)'
+        required: false
+        default: ''
+        type: string
+      only_best_candidate:
+        description: 'Translate only the #1 highest-scored candidate per title/episode (much faster)'
+        required: false
+        default: true
+        type: boolean
+      force_retranslate:
+        description: 'Overwrite existing si/*.vtt translations'
+        required: false
+        default: false
+        type: boolean
+      max_files:
+        description: 'Maximum number of subtitle files to translate in this run'
+        required: false
+        default: '10'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wobi-translate-si-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  translate-sinhala:
+    name: Translate EN -> SI
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'scripts/requirements-*.txt'
+
+      - name: Cache NLLB-200 CTranslate2 int8 model
+        uses: actions/cache@v4
+        id: nllb-cache
+        with:
+          path: .cache/wobi-models
+          key: nllb-200-distilled-600m-ct2-int8-v1
+
+      - name: Cache translation chunk checkpoints
+        uses: actions/cache@v4
+        with:
+          path: .cache/wobi-checkpoints
+          key: wobi-si-checkpoints-${{ github.run_id }}
+          restore-keys: |
+            wobi-si-checkpoints-
+
+      - name: Determine active engine requirements
+        id: mode
+        shell: bash
+        env:
+          INPUT_ENGINE: ${{ github.event.inputs.engine || 'auto' }}
+          HAS_GEMINI: ${{ secrets.GEMINI_API_KEYS != '' || secrets.GEMINI_API_KEY != '' }}
+          HAS_OPENROUTER: ${{ secrets.OPENROUTER_API_KEY != '' }}
+        run: |
+          ENGINE="$INPUT_ENGINE"
+          NEED_NLLB="false"
+          if [[ "$ENGINE" == "nllb_ct2" ]]; then
+            NEED_NLLB="true"
+          elif [[ "$ENGINE" == "auto" ]]; then
+            # Always install offline NLLB-200 CT2 fallback so 429/503 never breaks a run
+            NEED_NLLB="true"
+          elif [[ "$ENGINE" == "gemini" && "$HAS_GEMINI" != "true" ]]; then
+            echo "No Gemini key found; switching to offline NLLB-200 CT2."
+            ENGINE="nllb_ct2"
+            NEED_NLLB="true"
+          elif [[ "$ENGINE" == "openrouter" && "$HAS_OPENROUTER" != "true" ]]; then
+            echo "No OpenRouter key found; switching to offline NLLB-200 CT2."
+            ENGINE="nllb_ct2"
+            NEED_NLLB="true"
+          fi
+          echo "engine=$ENGINE" >> "$GITHUB_OUTPUT"
+          echo "need_nllb=$NEED_NLLB" >> "$GITHUB_OUTPUT"
+          echo "Resolved engine=$ENGINE, need_nllb=$NEED_NLLB"
+
+      - name: Install Python dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r scripts/requirements-llm.txt
+          if [[ "${{ steps.mode.outputs.need_nllb }}" == "true" ]]; then
+            pip install -r scripts/requirements-cpu.txt
+          fi
+
+      - name: Translate English VTT subtitles to Sinhala
+        shell: bash
+        env:
+          WOBI_ENGINE: ${{ steps.mode.outputs.engine }}
+          WOBI_REPO: ${{ github.repository }}
+          WOBI_BRANCH: ${{ github.ref_name }}
+          WOBI_MODEL_CACHE_DIR: .cache/wobi-models
+          WOBI_CHECKPOINT_DIR: .cache/wobi-checkpoints
+          WOBI_EVENT_NAME: ${{ github.event_name }}
+          WOBI_BEFORE_SHA: ${{ github.event.before }}
+          WOBI_AFTER_SHA: ${{ github.sha }}
+          WOBI_TARGET_PATH: ${{ inputs.target_path || '' }}
+          WOBI_ONLY_BEST: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.only_best_candidate) || 'true' }}
+          WOBI_FORCE: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.force_retranslate) || 'false' }}
+          WOBI_MAX_FILES: ${{ inputs.max_files || '10' }}
+          # Optional LLM secrets (zero cost / rotation / zero downtime)
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_PRIMARY_MODEL: ${{ vars.GEMINI_PRIMARY_MODEL || 'gemini-2.5-flash-lite' }}
+          GEMINI_FALLBACK_MODEL: ${{ vars.GEMINI_FALLBACK_MODEL || 'gemini-2.5-flash' }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'google/gemini-2.5-flash-lite' }}
+          # Optional polish toggle
+          WOBI_ENABLE_SPOKEN_POLISH: 'true'
+          WOBI_LLM_WORKERS: '3'
+          WOBI_NLLB_BATCH_SIZE: '32'
+          WOBI_NLLB_BEAM_SIZE: '2'
+        run: |
+          python scripts/translate_si.py
+
+      - name: Commit and push translated Sinhala subtitles
+        shell: bash
+        run: |
+          git config user.name "wobi-subtitles-bot"
+          git config user.email "wobi-subtitles-bot@users.noreply.github.com"
+
+          git add movies/ tv/ || true
+
+          if git diff --cached --quiet; then
+            echo "No new Sinhala subtitles to commit."
+            exit 0
+          fi
+
+          git commit -m "chore(subtitles): auto-translate Sinhala subtitles [skip ci]"
+
+          # Retry push in case the Supabase Edge Function committed a new EN subtitle during translation
+          for attempt in 1 2 3; do
+            if git pull --rebase --autostash origin "${{ github.ref_name }}" && git push origin "HEAD:${{ github.ref_name }}"; then
+              echo "Successfully pushed Sinhala subtitles on attempt $attempt."
+              exit 0
+            fi
+            echo "Push conflict on attempt $attempt; retrying..."
+            sleep $((attempt * 3))
+          done
+
+          echo "Failed to push translated subtitles after 3 attempts."
+          exit 1
