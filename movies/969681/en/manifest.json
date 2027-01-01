@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "tmdb_id": 969681,
+  "type": "movie",
+  "language": "en",
+  "updated_at": "2027-01-01T14:11:20.435Z",
+  "candidates": [
+    {
+      "id": "idx_9",
+      "file": "1_webdl.vtt",
+      "label": "English · WEB-DL #1",
+      "release_name": "Spider-Man Brand New Day 2026 1080p AMZN WEB-DL DDP5 1 H 264-KyoGo",
+      "source_tag": "WEB-DL",
+      "score": 90,
+      "cue_count": 1775,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/1_webdl.vtt"
+    },
+    {
+      "id": "idx_1",
+      "file": "2_webdl.vtt",
+      "label": "English · WEB-DL #2",
+      "release_name": "Spider-Man.Brand.New.Day.2026.Extended.Cut.1080p.MA.WEB-DL.DDP5.1.H.264-ASTRiD_[eng]",
+      "source_tag": "WEB-DL",
+      "score": 76,
+      "cue_count": 2015,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/2_webdl.vtt"
+    },
+    {
+      "id": "idx_7",
+      "file": "3_webdl.vtt",
+      "label": "English · WEB-DL #3",
+      "release_name": "Spider-Man.Brand.New.Day.2026.1080p.WEB-DL.x264.6CH-Pahe",
+      "source_tag": "WEB-DL",
+      "score": 76,
+      "cue_count": 1777,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/3_webdl.vtt"
+    },
+    {
+      "id": "idx_2",
+      "file": "4_webrip.vtt",
+      "label": "English · WEBRip #1",
+      "release_name": "Spider-Man.Brand.New.Day.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "source_tag": "WEBRip",
+      "score": 74,
+      "cue_count": 1854,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/4_webrip.vtt"
+    },
+    {
+      "id": "idx_4",
+      "file": "5_bluray.vtt",
+      "label": "English · BluRay #1",
+      "release_name": "Spider-Man.Brand.New.Day.2026.UHD.BluRay.2160p.HEVC.Atmos.TrueHD7.1-MTeam",
+      "source_tag": "BluRay",
+      "score": 44,
+      "cue_count": 1775,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/5_bluray.vtt"
+    }
+  ]
+}
