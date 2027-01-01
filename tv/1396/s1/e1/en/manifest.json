@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "tmdb_id": 1396,
+  "type": "tv",
+  "season": 1,
+  "episode": 1,
+  "language": "en",
+  "updated_at": "2027-01-01T14:36:00.508Z",
+  "candidates": [
+    {
+      "id": "idx_5",
+      "file": "1_webrip.vtt",
+      "label": "English · WEBRip #1",
+      "release_name": "Breaking.Bad.S01.2160p.WEBRip.DTS-HD.MA5.1.x264-TrollUHD",
+      "source_tag": "WEBRip",
+      "score": 74,
+      "cue_count": 672,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/1396/s1/e1/en/1_webrip.vtt"
+    },
+    {
+      "id": "idx_2",
+      "file": "2_webrip.vtt",
+      "label": "English · WEBRip #2",
+      "release_name": "BreakingBad-Season1(WEBRip)",
+      "source_tag": "WEBRip",
+      "score": 68,
+      "cue_count": 461,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/1396/s1/e1/en/2_webrip.vtt"
+    },
+    {
+      "id": "idx_1",
+      "file": "3_bluray.vtt",
+      "label": "English · BluRay #1",
+      "release_name": "Breaking Bad, Season 1 (1080p BluRay x265 HEVC 10bit AAC 5.1 Silence) [23.976 FPS]",
+      "source_tag": "BluRay",
+      "score": 44,
+      "cue_count": 587,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/1396/s1/e1/en/3_bluray.vtt"
+    },
+    {
+      "id": "idx_7",
+      "file": "4_bluray.vtt",
+      "label": "English · BluRay #2",
+      "release_name": "Breaking.Bad.S01.1080p.Bluray.x265-YAWNiX",
+      "source_tag": "BluRay",
+      "score": 44,
+      "cue_count": 672,
+      "removed_watermarks": 2,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/1396/s1/e1/en/4_bluray.vtt"
+    },
+    {
+      "id": "idx_3",
+      "file": "5_bluray.vtt",
+      "label": "English · BluRay #3",
+      "release_name": "BreakingBad-Season1(Blu-ray)V2",
+      "source_tag": "BluRay",
+      "score": 38,
+      "cue_count": 758,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/1396/s1/e1/en/5_bluray.vtt"
+    }
+  ]
+}
