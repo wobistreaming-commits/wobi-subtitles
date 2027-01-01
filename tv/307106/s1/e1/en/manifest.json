@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "tmdb_id": 307106,
+  "type": "tv",
+  "season": 1,
+  "episode": 1,
+  "language": "en",
+  "updated_at": "2027-01-01T18:06:07.809Z",
+  "candidates": [
+    {
+      "id": "idx_1",
+      "file": "1_webdl.vtt",
+      "label": "English · WEB-DL #1",
+      "release_name": "Between.Steps.S01E01.1080p.DSNP.WEB-DL.AAC2.0.H.264-PodaKunne",
+      "source_tag": "WEB-DL",
+      "score": 90,
+      "cue_count": 925,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/307106/s1/e1/en/1_webdl.vtt"
+    },
+    {
+      "id": "idx_0",
+      "file": "2_release.vtt",
+      "label": "English · Release #1",
+      "release_name": "[𝐜𝐅𝐩𝐑] 𝐁𝐄𝐓𝐖𝐄𝐄𝐍 𝐒𝐓𝐄𝐏𝐒 𝐂𝐎𝐌𝐏𝐋𝐄𝐓𝐄 𝐒𝟎𝟏 𝐇𝐔𝐋𝐔-𝐃𝐒𝐍+ 𝐖𝐄𝐁",
+      "source_tag": "Release",
+      "score": 20,
+      "cue_count": 923,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/307106/s1/e1/en/2_release.vtt"
+    },
+    {
+      "id": "idx_2",
+      "file": "3_release.vtt",
+      "label": "English · Release #2",
+      "release_name": "[𝐜𝐅𝐩𝐑] 𝐁𝐄𝐓𝐖𝐄𝐄𝐍 𝐒𝐓𝐄𝐏𝐒 𝐒𝟎𝟏𝐄𝟎𝟏 𝐇𝐔𝐋𝐔-𝐃𝐒𝐍+ 𝐖𝐄𝐁",
+      "source_tag": "Release",
+      "score": 20,
+      "cue_count": 923,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/307106/s1/e1/en/3_release.vtt"
+    },
+    {
+      "id": "idx_3",
+      "file": "4_release.vtt",
+      "label": "English · Release #3",
+      "release_name": "[𝐜𝐅𝐩𝐑] 𝐁𝐄𝐓𝐖𝐄𝐄𝐍 𝐒𝐓𝐄𝐏𝐒 𝐒𝟎𝟏𝐄𝟎𝟏 𝐇𝐔𝐋𝐔-𝐃𝐒𝐍+ 𝐖𝐄𝐁 (𝐇𝐈)",
+      "source_tag": "Release",
+      "score": 20,
+      "cue_count": 1043,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/307106/s1/e1/en/4_release.vtt"
+    }
+  ]
+}
