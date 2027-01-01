@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "tmdb_id": 87108,
+  "type": "tv",
+  "season": 1,
+  "episode": 1,
+  "language": "si",
+  "updated_at": "2027-01-01T18:06:24Z",
+  "candidates": [
+    {
+      "id": "idx_4",
+      "file": "1_webrip.vtt",
+      "label": "Sinhala · WEBRip #1",
+      "release_name": "Chernobyl.S01.720p.AMZN.WEBRip.DDP5.1.x264-NTb",
+      "source_tag": "WEBRip",
+      "score": 92,
+      "cue_count": 537,
+      "removed_watermarks": 2,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/87108/s1/e1/si/1_webrip.vtt"
+    }
+  ]
+}
