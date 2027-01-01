@@ -666,12 +666,20 @@ def _pick_changed_en_vtts() -> List[Path]:
     except Exception:
         return []
     paths: List[Path] = []
+    seen = set()
     for line in out.splitlines():
         rel = line.strip()
-        if not rel.endswith(".vtt") or "/en/" not in rel:
+        if "/en/" not in rel:
             continue
         p = REPO_ROOT / rel
-        if p.exists():
+        if rel.endswith("/manifest.json") and p.exists():
+            # Manifest is committed last; include all VTTs in this en/ directory so scorer picks #1
+            for vtt in sorted(p.parent.glob("*.vtt")):
+                if vtt not in seen:
+                    seen.add(vtt)
+                    paths.append(vtt)
+        elif rel.endswith(".vtt") and p.exists() and p not in seen:
+            seen.add(p)
             paths.append(p)
     return paths
 
@@ -725,7 +733,6 @@ def discover_target_vtts() -> List[Path]:
         if changed:
             candidates = changed
         else:
-            # Fallback if only manifest.json changed on push
             for root_name in ("movies", "tv"):
                 root = REPO_ROOT / root_name
                 if root.exists():
@@ -740,9 +747,14 @@ def discover_target_vtts() -> List[Path]:
 
     todo: List[Path] = []
     for en_file in candidates:
-        si_file = en_file.parent.parent / "si" / en_file.name
-        if si_file.exists() and not force:
-            continue
+        si_dir = en_file.parent.parent / "si"
+        si_file = si_dir / en_file.name
+        if not force:
+            if si_file.exists():
+                continue
+            # Folder-level guard: when translating only #1 best candidate, never translate a 2nd copy
+            if only_best and si_dir.exists() and any(si_dir.glob("*.vtt")):
+                continue
         todo.append(en_file)
         if len(todo) >= max_files:
             break
