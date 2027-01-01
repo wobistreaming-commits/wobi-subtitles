@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "tmdb_id": 79744,
+  "type": "tv",
+  "season": 1,
+  "episode": 1,
+  "language": "si",
+  "updated_at": "2027-01-01T16:43:34Z",
+  "candidates": [
+    {
+      "id": "idx_0",
+      "file": "1_webdl.vtt",
+      "label": "Sinhala · WEB-DL #1",
+      "release_name": "The Rookie S01E01 Pilot 1080p AMZN WEB-DL DDP5 1 H 264-NTb",
+      "source_tag": "WEB-DL",
+      "score": 90,
+      "cue_count": 918,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/79744/s1/e1/si/1_webdl.vtt"
+    }
+  ]
+}
