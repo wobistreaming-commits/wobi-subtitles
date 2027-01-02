@@ -1,0 +1,113 @@
+name: Auto-Sync Subtitles Quality Gate (Wobi)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'movies/**/reference.vtt'
+      - 'tv/**/reference.vtt'
+  workflow_dispatch:
+    inputs:
+      target_path:
+        description: 'Repo-relative path to an en/ folder (e.g. movies/550/en) or leave empty to scan folders with reference.vtt'
+        required: false
+        default: ''
+        type: string
+      reference_vtt_path:
+        description: 'Optional repo-relative path to an external reference.vtt file'
+        required: false
+        default: ''
+        type: string
+      reference_media_url:
+        description: 'Optional authorized media file path or signed stream URL for ffsubsync/alass'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Run verification & quality gate without overwriting VTT/manifest files'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wobi-sync-subtitles-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sync-subtitles:
+    name: Align & Verify Subtitles (ALASS / FFsubsync / Quality Gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg, ffsubsync, and alass-cli
+        shell: bash
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg curl ca-certificates
+          python -m pip install --upgrade pip
+          pip install --quiet ffsubsync || echo "ffsubsync install skipped; continuing with available engines"
+          if ! command -v alass-cli >/dev/null 2>&1; then
+            ALASS_URL="https://github.com/kaegi/alass/releases/download/v2.0.0/alass-linux64"
+            curl -fsSL "$ALASS_URL" -o /tmp/alass-cli && chmod +x /tmp/alass-cli && sudo mv /tmp/alass-cli /usr/local/bin/alass-cli || true
+          fi
+
+      - name: Run subtitle sync verifier unit tests
+        shell: bash
+        run: python3 scripts/test_sync_subtitles.py
+
+      - name: Sync & Quality-Gate subtitle candidates
+        shell: bash
+        env:
+          WOBI_TARGET_PATH: ${{ inputs.target_path || '' }}
+          WOBI_REFERENCE_VTT: ${{ inputs.reference_vtt_path || '' }}
+          WOBI_REFERENCE_MEDIA: ${{ inputs.reference_media_url || '' }}
+          WOBI_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.dry_run) || 'false' }}
+        run: |
+          python3 scripts/sync_subtitles.py
+
+      - name: Commit and push verified synced subtitles
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
+        shell: bash
+        run: |
+          git config user.name "wobi-subtitles-bot"
+          git config user.email "wobi-subtitles-bot@users.noreply.github.com"
+
+          git add movies/ tv/ || true
+
+          if git diff --cached --quiet; then
+            echo "No subtitle synchronization changes to commit."
+            exit 0
+          fi
+
+          git commit -m "chore(subtitles): verify & sync subtitle timelines [skip ci]"
+
+          for attempt in 1 2 3; do
+            git rebase --abort 2>/dev/null || true
+            if git fetch origin "${{ github.ref_name }}" \
+              && git pull --rebase --autostash -X ours origin "${{ github.ref_name }}" \
+              && git push origin "HEAD:${{ github.ref_name }}"; then
+              echo "Successfully pushed synced subtitles on attempt $attempt."
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            echo "Push conflict on attempt $attempt; retrying..."
+            sleep $((attempt * 3))
+          done
+
+          echo "Failed to push synced subtitles after 3 attempts."
+          exit 1
