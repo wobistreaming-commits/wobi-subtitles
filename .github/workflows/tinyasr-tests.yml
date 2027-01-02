@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/tinyasr-generate.yml'
       - '.github/workflows/tinyasr-tests.yml'
+      - '.github/workflows/sync-subtitles.yml'
       - 'scripts/**'
       - 'tests/**'
   pull_request:
