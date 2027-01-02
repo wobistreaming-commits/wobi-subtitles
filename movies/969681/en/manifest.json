@@ -1,0 +1,50 @@
+{
+  "schema_version": 2,
+  "asset_key": "movie:969681:en:tinyasr-v1",
+  "type": "movie",
+  "tmdb_id": 969681,
+  "season": null,
+  "episode": null,
+  "language": "en",
+  "model_version": "tinyasr-v1",
+  "status": "partial",
+  "duration_ms": 8700649,
+  "coverage_ratio": 0.0137920745912173,
+  "completed_ranges": [
+    [
+      0,
+      120000
+    ]
+  ],
+  "final_vtt_path": null,
+  "final_vtt_url": null,
+  "checksum_sha256": null,
+  "manifest_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/manifest.json",
+  "chunks": [
+    {
+      "chunk_index": 0,
+      "start_ms": 0,
+      "end_ms": 120000,
+      "state": "completed",
+      "vtt_path": "movies/969681/en/chunks/chunk_00000.vtt",
+      "url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/chunks/chunk_00000.vtt",
+      "checksum_sha256": "1ab78b3ec5984d06b5e5aae265201b4280d9d411b5ecfb3b870b87cfc03bd9fd",
+      "cue_count": 10
+    }
+  ],
+  "candidates": [
+    {
+      "id": "movie:969681:en:tinyasr-v1_progressive",
+      "file": "manifest.json",
+      "url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/manifest.json",
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/manifest.json",
+      "language": "en",
+      "label": "EN · Generating…",
+      "source_tag": "TinyASR",
+      "cue_count": 10,
+      "status": "partial",
+      "is_progressive": true
+    }
+  ],
+  "updated_at": "2027-01-02T13:34:43.943Z"
+}
