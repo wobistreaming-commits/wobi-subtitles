@@ -1,0 +1,44 @@
+name: Validate Subtitle Worker Code
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/tinyasr-generate.yml'
+      - '.github/workflows/tinyasr-tests.yml'
+      - 'scripts/**'
+      - 'tests/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/tinyasr-generate.yml'
+      - '.github/workflows/tinyasr-tests.yml'
+      - 'scripts/**'
+      - 'tests/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Run subtitle worker regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run TinyASR and sync regression tests
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
+
+      - name: Run alignment regression tests
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Compile Python scripts
+        run: python3 -m py_compile scripts/*.py
