@@ -112,7 +112,7 @@ class SafeDefaultTests(unittest.TestCase):
         }
         self.assertEqual(
             [item["id"] for item in worker.usable_candidates(manifest)],
-            ["final", "chunk"],
+            ["final"],
         )
 
     def test_no_reference_only_writes_report(self):
