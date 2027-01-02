@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import json
 import logging
+import ipaddress
+import re
+import socket
 import os
 import secrets
 import shutil
@@ -27,6 +30,8 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -59,8 +64,6 @@ class RunnerConfig:
     model_path: str
     vad_path: str
     model_version: str
-    source_resolver_url: Optional[str]
-    source_resolver_token: Optional[str]
     direct_media_url: Optional[str]
     direct_type: str
     direct_tmdb_id: int
@@ -97,8 +100,6 @@ class RunnerConfig:
             model_path=os.environ.get("TINYASR_MODEL_PATH", "").strip(),
             vad_path=os.environ.get("TINYASR_VAD_PATH", "").strip(),
             model_version=os.environ.get("TINYASR_MODEL_VERSION", "tinyasr-v1").strip() or "tinyasr-v1",
-            source_resolver_url=os.environ.get("WOBI_AUTHORIZED_SOURCE_URL", "").strip() or None,
-            source_resolver_token=os.environ.get("WOBI_AUTHORIZED_SOURCE_TOKEN", "").strip() or None,
             direct_media_url=direct_media,
             direct_type=(os.environ.get("WOBI_CONTENT_TYPE", "movie").strip().lower() or "movie"),
             direct_tmdb_id=int(os.environ.get("WOBI_TMDB_ID", "0") or 0),
@@ -142,6 +143,119 @@ def build_base_dir(
     return f"movies/{tmdb_id}/{language}"
 
 
+class SourceAccessBlockedError(RuntimeError):
+    """The supplied provider URL is not publicly reachable from the GitHub runner."""
+
+
+SAFE_MEDIA_HEADER_NAMES = {"referer": "Referer", "origin": "Origin", "user-agent": "User-Agent"}
+SAFE_HTTPS_PORTS = {None, 443, 8443, 2053, 2083, 2087, 2096}
+HTTP_ACCESS_BLOCK_CODES = {401, 403, 410}
+
+
+def validate_public_https_media_url(raw_url: str) -> str:
+    """Reject non-HTTPS, credentials, non-public DNS/IPs, and unusual ports (SSRF defense in depth)."""
+    value = str(raw_url or "").strip()
+    if not value or len(value) > 4096 or any(ord(ch) < 33 or ord(ch) == 127 for ch in value):
+        raise SourceAccessBlockedError("SOURCE_ACCESS_BLOCKED")
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            raise SourceAccessBlockedError("SOURCE_ACCESS_BLOCKED")
+        if parsed.username or parsed.password or parsed.fragment or parsed.port not in SAFE_HTTPS_PORTS:
+            raise SourceAccessBlockedError("SOURCE_ACCESS_BLOCKED")
+        host = parsed.hostname.rstrip(".")
+        try:
+            addresses = {ipaddress.ip_address(host)}
+        except ValueError:
+            try:
+                records = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+            except OSError as exc:
+                raise SourceAccessBlockedError("SOURCE_DNS_LOOKUP_FAILED") from exc
+            addresses = {ipaddress.ip_address(record[4][0].split("%", 1)[0]) for record in records}
+        if not addresses or any(not address.is_global for address in addresses):
+            raise SourceAccessBlockedError("SOURCE_PRIVATE_OR_RESERVED_IP")
+        return value
+    except SourceAccessBlockedError:
+        raise
+    except (ValueError, TypeError) as exc:
+        raise SourceAccessBlockedError("SOURCE_ACCESS_BLOCKED") from exc
+
+
+def sanitize_media_headers(raw_headers: Any) -> Dict[str, str]:
+    """Only pass a minimal safe header allowlist to the provider: Referer, Origin, User-Agent."""
+    if not isinstance(raw_headers, dict):
+        return {}
+    result: Dict[str, str] = {}
+    for raw_name, raw_value in raw_headers.items():
+        name = SAFE_MEDIA_HEADER_NAMES.get(str(raw_name).strip().lower())
+        if not name or not isinstance(raw_value, str):
+            continue
+        value = raw_value.strip()
+        limit = 256 if name == "User-Agent" else 2048
+        if not value or len(value) > limit or any(ch in value for ch in ("\r", "\n", "\x00")):
+            continue
+        if name in {"Referer", "Origin"}:
+            try:
+                parsed = urlsplit(value)
+                if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username or parsed.password:
+                    continue
+                if parsed.port not in SAFE_HTTPS_PORTS:
+                    continue
+                if name == "Origin":
+                    value = f"{parsed.scheme.lower()}://{parsed.netloc}"
+            except ValueError:
+                continue
+        result[name] = value
+    return result
+
+
+def build_http_header_block(headers: Optional[Dict[str, str]]) -> str:
+    safe = sanitize_media_headers(headers or {})
+    return "".join(f"{name}: {value}\r\n" for name, value in safe.items())
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        # Permit provider redirects only after validating every redirect target as public HTTPS.
+        validate_public_https_media_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def preflight_media_source(media_url: str, headers: Optional[Dict[str, str]] = None) -> str:
+    """Check provider reachability, validate redirects, and return the final public HTTPS URL."""
+    safe_url = validate_public_https_media_url(media_url)
+    request_headers = sanitize_media_headers(headers or {})
+    request_headers["Range"] = "bytes=0-0"
+    request = urllib.request.Request(safe_url, headers=request_headers, method="GET")
+    opener = urllib.request.build_opener(_SafeRedirectHandler)
+    try:
+        response = opener.open(request, timeout=18)
+        try:
+            status = getattr(response, "status", 200)
+            if status in HTTP_ACCESS_BLOCK_CODES:
+                raise SourceAccessBlockedError(f"SOURCE_HTTP_{status}")
+            if status >= 400:
+                raise RuntimeError(f"SOURCE_HTTP_{status}")
+            final_url = validate_public_https_media_url(response.geturl())
+        finally:
+            response.close()
+        return final_url
+    except urllib.error.HTTPError as exc:
+        if exc.code in HTTP_ACCESS_BLOCK_CODES:
+            raise SourceAccessBlockedError(f"SOURCE_HTTP_{exc.code}") from exc
+        raise RuntimeError(f"SOURCE_HTTP_{exc.code}") from exc
+    except SourceAccessBlockedError:
+        raise
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError("SOURCE_PREFLIGHT_FAILED") from exc
+
+
+def _raise_for_provider_access_error(stderr: str) -> None:
+    match = re.search(r"(?:HTTP error|server returned)\s*(401|403|410)\b", stderr or "", flags=re.IGNORECASE)
+    if match:
+        raise SourceAccessBlockedError(f"SOURCE_HTTP_{match.group(1)}")
+
+
 def build_ffmpeg_extract_wav_cmd(
     ffmpeg_bin: str,
     input_path_or_url: str,
@@ -149,20 +263,28 @@ def build_ffmpeg_extract_wav_cmd(
     *,
     start_sec: float,
     duration_sec: float,
+    headers: Optional[Dict[str, str]] = None,
 ) -> List[str]:
     """Build a shell-free FFmpeg command producing 16 kHz mono PCM s16le WAV."""
     if start_sec < 0 or duration_sec <= 0:
         raise ValueError("Invalid FFmpeg segment range")
-    return [
+    safe_headers = build_http_header_block(headers)
+    command = [
         ffmpeg_bin,
         "-nostdin",
         "-hide_banner",
         "-loglevel",
         "error",
+        "-protocol_whitelist",
+        "https,tls,tcp,crypto,data",
         "-ss",
         f"{start_sec:.3f}",
         "-t",
         f"{duration_sec:.3f}",
+    ]
+    if safe_headers:
+        command.extend(["-headers", safe_headers])
+    command.extend([
         "-i",
         input_path_or_url,
         "-vn",
@@ -176,36 +298,42 @@ def build_ffmpeg_extract_wav_cmd(
         "pcm_s16le",
         "-y",
         str(output_wav_path),
-    ]
+    ])
+    return command
 
 
-def probe_duration_ms(ffprobe_bin: str, media_source: str) -> Optional[int]:
-    """Query media duration via ffprobe using argument list (shell=False)."""
+def probe_duration_ms(
+    ffprobe_bin: str,
+    media_source: str,
+    headers: Optional[Dict[str, str]] = None,
+) -> Optional[int]:
+    """Query media duration via ffprobe using safe HTTP headers and shell-free arguments."""
     if not shutil.which(ffprobe_bin):
         return None
+    safe_url = validate_public_https_media_url(media_source)
+    header_block = build_http_header_block(headers)
+    command = [ffprobe_bin, "-v", "error", "-protocol_whitelist", "https,tls,tcp,crypto,data"]
+    if header_block:
+        command.extend(["-headers", header_block])
+    command.extend([
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        safe_url,
+    ])
     try:
-        proc = subprocess.run(
-            [
-                ffprobe_bin,
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "default=noprint_wrappers=1:nokey=1",
-                media_source,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
         if proc.returncode != 0:
+            _raise_for_provider_access_error(proc.stderr)
             return None
         val = float(proc.stdout.strip())
         return int(val * 1000) if val > 0 else None
+    except SourceAccessBlockedError:
+        raise
     except Exception:
         return None
+
 
 
 def parse_tinyasr_jsonl(jsonl_text: str, *, offset_ms: int = 0) -> List[VttCue]:
@@ -412,43 +540,33 @@ class CoordinatorClient:
 def resolve_authorized_media_source(
     cfg: RunnerConfig,
     job: Dict[str, Any],
-) -> Tuple[Optional[str], Optional[int]]:
-    """Resolve an authorized HTTPS media source or local file path; never bypasses DRM."""
-    if cfg.direct_media_url and cfg.direct_media_url.startswith("https://"):
-        return cfg.direct_media_url, probe_duration_ms(cfg.ffprobe_bin, cfg.direct_media_url)
+) -> Tuple[Optional[str], Optional[int], Dict[str, str]]:
+    """Use only the short-lived source URL delivered by the authenticated coordinator claim."""
+    media_url = cfg.direct_media_url or job.get("media_url")
+    if not isinstance(media_url, str) or not media_url.strip():
+        raise SourceAccessBlockedError("SOURCE_ACCESS_BLOCKED")
+    safe_url = validate_public_https_media_url(media_url)
+    headers = sanitize_media_headers(job.get("media_headers", {}) if not cfg.direct_media_url else {})
 
-    if not cfg.source_resolver_url or not cfg.source_resolver_url.startswith("https://"):
-        return None, None
+    expires_raw = job.get("media_expires_at")
+    if not cfg.direct_media_url and expires_raw:
+        try:
+            expires_at = datetime.fromisoformat(str(expires_raw).replace("Z", "+00:00"))
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at.timestamp() <= datetime.now(timezone.utc).timestamp() + 5:
+                raise SourceAccessBlockedError("SOURCE_ACCESS_EXPIRED")
+        except SourceAccessBlockedError:
+            raise
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise SourceAccessBlockedError("SOURCE_ACCESS_EXPIRED") from exc
 
-    payload = {
-        "asset_key": job.get("asset_key"),
-        "content_type": job.get("content_type"),
-        "tmdb_id": job.get("tmdb_id"),
-        "season": job.get("season", 0),
-        "episode": job.get("episode", 0),
-    }
-    headers = {"Content-Type": "application/json", "User-Agent": "wobi-tinyasr-gha-runner/2.0"}
-    if cfg.source_resolver_token:
-        headers["Authorization"] = f"Bearer {cfg.source_resolver_token}"
-
-    req = urllib.request.Request(
-        cfg.source_resolver_url,
-        data=json.dumps(payload).encode("utf-8"),
-        method="POST",
-        headers=headers,
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-            media_url = body.get("media_url")
-            duration_ms = body.get("duration_ms")
-            if isinstance(media_url, str) and media_url.startswith(("https://", "/")):
-                dur = int(duration_ms) if isinstance(duration_ms, (int, float)) and duration_ms > 0 else probe_duration_ms(cfg.ffprobe_bin, media_url)
-                return media_url, dur
-            return None, None
-    except Exception as exc:  # noqa: BLE001
-        LOG.warning("Authorized source lookup failed for %s: %s", job.get("asset_key"), exc)
-        return None, None
+    safe_url = preflight_media_source(safe_url, headers)
+    raw_duration = job.get("duration_ms") if not cfg.direct_media_url else None
+    duration_ms = int(raw_duration) if isinstance(raw_duration, (int, float)) and raw_duration > 0 else None
+    if duration_ms is None:
+        duration_ms = probe_duration_ms(cfg.ffprobe_bin, safe_url, headers)
+    return safe_url, duration_ms, headers
 
 
 def _extract_existing_completed_chunks(job: Dict[str, Any]) -> Tuple[Set[int], List[Tuple[int, int]]]:
@@ -492,9 +610,29 @@ def run_queue_job(
     asset_key = str(job["asset_key"])
     language = str(job.get("language", "en"))
 
-    media_source, duration_ms = resolve_authorized_media_source(cfg, job)
+    try:
+        media_source, duration_ms, media_headers = resolve_authorized_media_source(cfg, job)
+    except SourceAccessBlockedError as exc:
+        LOG.warning("Job %s blocked by source-access validation (%s).", asset_key, str(exc)[:60])
+        client.fail(
+            asset_key=asset_key,
+            lease_token=lease_token,
+            error_code="SOURCE_ACCESS_BLOCKED",
+            blocked_source_access=True,
+        )
+        return "blocked_source_access"
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("Source preflight failed for %s (%s).", asset_key, type(exc).__name__)
+        client.fail(
+            asset_key=asset_key,
+            lease_token=lease_token,
+            error_code="SOURCE_PREFLIGHT_FAILED",
+            blocked_source_access=False,
+            retry_after_seconds=300,
+        )
+        return "source_preflight_failed"
+
     if not media_source:
-        LOG.warning("Job %s marked blocked_source_access (no authorized source).", asset_key)
         client.fail(
             asset_key=asset_key,
             lease_token=lease_token,
@@ -563,14 +701,33 @@ def run_queue_job(
 
                 extract_end_ms = min(duration_ms, end_ms + overlap_ms)
                 wav_path = tmp_dir / f"chunk_{chunk_index:05d}.wav"
+                # Revalidate DNS and the short-lived expiry before every source request.
+                validate_public_https_media_url(media_source)
+                expires_raw = job.get("media_expires_at")
+                if expires_raw and not cfg.direct_media_url:
+                    try:
+                        expires_at = datetime.fromisoformat(str(expires_raw).replace("Z", "+00:00"))
+                        if expires_at.tzinfo is None:
+                            expires_at = expires_at.replace(tzinfo=timezone.utc)
+                        if expires_at.timestamp() <= datetime.now(timezone.utc).timestamp() + 5:
+                            raise SourceAccessBlockedError("SOURCE_ACCESS_EXPIRED")
+                    except SourceAccessBlockedError:
+                        raise
+                    except (TypeError, ValueError, OverflowError) as exc:
+                        raise SourceAccessBlockedError("SOURCE_ACCESS_EXPIRED") from exc
+
                 cmd = build_ffmpeg_extract_wav_cmd(
                     cfg.ffmpeg_bin,
                     media_source,
                     wav_path,
                     start_sec=start_ms / 1000.0,
                     duration_sec=(extract_end_ms - start_ms) / 1000.0,
+                    headers=media_headers,
                 )
-                subprocess.run(cmd, check=True, timeout=240)
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, check=False)
+                if proc.returncode != 0:
+                    _raise_for_provider_access_error(proc.stderr)
+                    raise RuntimeError(f"FFMPEG_EXTRACT_FAILED_{proc.returncode}")
 
                 raw_cues = engine.transcribe_wav_chunk(wav_path, offset_ms=start_ms, language=language)
                 chunk_vtt = build_vtt(raw_cues)
@@ -605,8 +762,17 @@ def run_queue_job(
             duration_ms=duration_ms,
         )
         return "completed"
+    except SourceAccessBlockedError as exc:
+        LOG.warning("Job %s blocked by source access (%s).", asset_key, str(exc)[:60])
+        client.fail(
+            asset_key=asset_key,
+            lease_token=lease_token,
+            error_code="SOURCE_ACCESS_BLOCKED",
+            blocked_source_access=True,
+        )
+        return "blocked_source_access"
     except Exception as exc:  # noqa: BLE001
-        LOG.exception("Job %s failed", asset_key)
+        LOG.exception("Job %s failed (%s)", asset_key, type(exc).__name__)
         client.fail(
             asset_key=asset_key,
             lease_token=lease_token,
