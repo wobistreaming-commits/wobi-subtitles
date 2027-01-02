@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import socket
 import sys
+import urllib.error
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -16,12 +18,17 @@ if str(SCRIPT_DIR) not in sys.path:
 from sync_subtitles import sync_directory_with_reference  # noqa: E402
 from tinyasr_runner import (  # noqa: E402
     RunnerConfig,
+    SourceAccessBlockedError,
     _extract_existing_completed_chunks,
     build_asset_key,
     build_base_dir,
     build_ffmpeg_extract_wav_cmd,
+    build_http_header_block,
     parse_tinyasr_jsonl,
+    preflight_media_source,
     run_queue_job,
+    sanitize_media_headers,
+    validate_public_https_media_url,
 )
 from vtt_validator import (  # noqa: E402
     VttCue,
@@ -121,6 +128,145 @@ class TinyAsrRunnerTests(unittest.TestCase):
         self.assertIn("16000", cmd)
         self.assertIn("pcm_s16le", cmd)
 
+    @patch(
+        "tinyasr_runner.socket.getaddrinfo",
+        return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+    def test_non_https_credentials_fragment_and_unsupported_ports_are_rejected(self) -> None:
+        invalid_urls = [
+            "http://media.example.test/video.mp4",
+            "https://user:pass@media.example.test/video.mp4",
+            "https://media.example.test:8080/video.mp4",
+            "https://media.example.test/video.mp4#fragment",
+        ]
+        for url in invalid_urls:
+            with self.subTest(url=url), self.assertRaises(SourceAccessBlockedError):
+                validate_public_https_media_url(url)
+
+    def test_loopback_ip_literal_is_rejected_without_dns(self) -> None:
+        for url in ("https://127.0.0.1/admin", "https://169.254.169.254/latest/meta-data"):
+            with self.subTest(url=url), self.assertRaises(SourceAccessBlockedError):
+                validate_public_https_media_url(url)
+
+    def test_source_expiry_is_checked_before_provider_preflight(self) -> None:
+        cfg = RunnerConfig(
+            mode="queue",
+            coordinator_url="https://example.supabase.co/functions/v1/wobi-subtitles",
+            worker_secret="x" * 32,
+            worker_id="gha-expiry-test",
+            tinyasr_cli_bin="tinyasr-cli",
+            model_path="",
+            vad_path="",
+            model_version="tinyasr-v1",
+            direct_media_url=None,
+            direct_type="movie",
+            direct_tmdb_id=550,
+            direct_season=0,
+            direct_episode=0,
+            direct_lang="en",
+            repo_root=Path("."),
+            github_repo="wobistreaming-commits/wobi-subtitles",
+            github_branch="main",
+        )
+        job = {
+            "media_url": "https://media.example.test/video.m3u8",
+            "media_expires_at": "2000-01-01T00:00:00Z",
+        }
+        with patch("tinyasr_runner.validate_public_https_media_url", return_value=job["media_url"]), \
+             patch("tinyasr_runner.preflight_media_source") as preflight:
+            with self.assertRaises(SourceAccessBlockedError):
+                from tinyasr_runner import resolve_authorized_media_source
+                resolve_authorized_media_source(cfg, job)
+            preflight.assert_not_called()
+
+    def test_public_https_source_url_passes_ssrf_guard(self, _mock_dns) -> None:
+        url = "https://media.example.test/video/master.m3u8?token=short-lived"
+        self.assertEqual(validate_public_https_media_url(url), url)
+
+    @patch(
+        "tinyasr_runner.socket.getaddrinfo",
+        return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.8", 443))],
+    )
+    def test_private_dns_answer_is_rejected(self, _mock_dns) -> None:
+        with self.assertRaises(SourceAccessBlockedError):
+            validate_public_https_media_url("https://media.example.test/video.mp4")
+
+    @patch("tinyasr_runner.socket.getaddrinfo", side_effect=socket.gaierror("DNS unavailable"))
+    def test_dns_failure_is_rejected_closed(self, _mock_dns) -> None:
+        with self.assertRaises(SourceAccessBlockedError):
+            validate_public_https_media_url("https://unresolved.example.test/video.mp4")
+
+    @patch(
+        "tinyasr_runner.socket.getaddrinfo",
+        return_value=[
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.2", 443)),
+        ],
+    )
+    def test_mixed_public_and_private_dns_answers_are_rejected(self, _mock_dns) -> None:
+        with self.assertRaises(SourceAccessBlockedError):
+            validate_public_https_media_url("https://mixed.example.test/video.mp4")
+
+    def test_source_headers_are_allowlisted_and_control_safe(self) -> None:
+        headers = sanitize_media_headers(
+            {
+                "Referer": "https://provider.example/watch/42",
+                "ORIGIN": "https://provider.example/",
+                "user-agent": "WobiAndroid/1.0",
+                "Cookie": "session=must-not-leak",
+                "Authorization": "Bearer must-not-leak",
+                "X-Forwarded-For": "127.0.0.1",
+                "User-Agent-Extra": "not-allowed",
+                "Referer-Injected": "https://bad.example/\\r\\nX-Evil: yes",
+            }
+        )
+        self.assertEqual(set(headers), {"Referer", "Origin", "User-Agent"})
+        self.assertEqual(headers["Origin"], "https://provider.example")
+        self.assertNotIn("session=must-not-leak", build_http_header_block(headers))
+        self.assertNotIn("Bearer must-not-leak", build_http_header_block(headers))
+        self.assertNotIn("X-Evil", build_http_header_block(headers))
+
+        injected = sanitize_media_headers(
+            {"Referer": "https://provider.example/watch\\r\\nX-Evil: yes"}
+        )
+        self.assertEqual(injected, {})
+
+    def test_ffmpeg_command_passes_only_safe_headers(self) -> None:
+        cmd = build_ffmpeg_extract_wav_cmd(
+            "ffmpeg",
+            "https://media.example.test/video.m3u8",
+            Path("/tmp/a.wav"),
+            start_sec=0.0,
+            duration_sec=60.0,
+            headers={
+                "Referer": "https://provider.example/watch",
+                "User-Agent": "Wobi",
+                "Cookie": "private=1",
+            },
+        )
+        header_index = cmd.index("-headers")
+        header_block = cmd[header_index + 1]
+        self.assertIn("Referer: https://provider.example/watch", header_block)
+        self.assertIn("User-Agent: Wobi", header_block)
+        self.assertNotIn("Cookie", header_block)
+
+    @patch("tinyasr_runner.urllib.request.build_opener")
+    @patch("tinyasr_runner.validate_public_https_media_url", return_value="https://media.example.test/blocked.m3u8")
+    def test_provider_401_403_410_become_blocked_source_access(self, _url_mock, opener_mock) -> None:
+        opener = MagicMock()
+        opener_mock.return_value = opener
+        for status in (401, 403, 410):
+            with self.subTest(status=status):
+                opener.open.side_effect = urllib.error.HTTPError(
+                    "https://media.example.test/blocked.m3u8",
+                    status,
+                    "Provider blocked GitHub Actions",
+                    {},
+                    None,
+                )
+                with self.assertRaises(SourceAccessBlockedError):
+                    preflight_media_source("https://media.example.test/blocked.m3u8")
+
     def test_blocked_source_access_never_fabricates_transcript(self) -> None:
         cfg = RunnerConfig(
             mode="queue",
@@ -131,8 +277,6 @@ class TinyAsrRunnerTests(unittest.TestCase):
             model_path="",
             vad_path="",
             model_version="tinyasr-v1",
-            source_resolver_url=None,
-            source_resolver_token=None,
             direct_media_url=None,
             direct_type="movie",
             direct_tmdb_id=0,
