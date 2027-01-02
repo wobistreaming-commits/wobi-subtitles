@@ -6,7 +6,7 @@ Shared WebVTT storage and automation for the Wobi Android app. The repository st
 
 - `.github/workflows/tinyasr-generate.yml` — server-side TinyASR generation. It listens for the Supabase coordinator's `repository_dispatch` event (`tinyasr_generate`) and can also be started manually. Manual modes are `queue`, `direct`, and `test`.
 - `.github/workflows/tinyasr-tests.yml` — lightweight Python unit-test and syntax-check workflow. It runs on changes to the subtitle worker code and workflows; it does not download the ASR model.
-- `.github/workflows/align-subtitles.yml` — optional alignment/quality gate for completed English subtitle manifests when an authorized target-audio reference is supplied. The script now skips incomplete V2 manifests and progressive manifest pointers.
+- `.github/workflows/sync-subtitles.yml` — optional VTT-to-reference timeline sync quality gate (only folders with `reference.vtt`; incomplete/progressive assets are skipped by the script).\n- `.github/workflows/align-subtitles.yml` — optional alignment/quality gate for completed English subtitle manifests when an authorized target-audio reference is supplied. The script skips incomplete V2 manifests and progressive manifest pointers.
 
 ## V2 subtitle layout
 
