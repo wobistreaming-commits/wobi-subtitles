@@ -8,7 +8,7 @@ The Android app discovers stream links at playback time. A GitHub-hosted runner 
 
 1. Add `.github/workflows/align-subtitles.yml`, `scripts/align_subtitles.py` and `scripts/requirements-align.txt` to the `wobistreaming-commits/wobi-subtitles` repository. Keep the existing Sinhala translation workflow intact.
 2. In repository Settings → Actions → General, enable **Read and write permissions** for `GITHUB_TOKEN` so a verified output can be committed.
-3. Add repository variable `WOBI_REFERENCE_ALLOWED_HOSTS` with a comma-separated list of exact approved media hostnames, such as `cdn.example.com,media.example.net`. The worker will refuse URLs not on this allowlist.
+3. `WOBI_REFERENCE_ALLOWED_HOSTS` is now optional for ordinary credential-free HTTPS media URLs that resolve only to public IP addresses. Set it only when you want an extra host restriction. If you configure `WOBI_REFERENCE_HEADERS_JSON` for custom request headers, the host allowlist becomes mandatory so those headers are not sent to an unrestricted host.
 4. Only when an approved source requires additional non-secret request headers, configure `WOBI_REFERENCE_HEADERS_JSON` as a repository secret. Do not include private cookies, DRM keys, or secrets to bypass access controls.
 
 ## Manual run
