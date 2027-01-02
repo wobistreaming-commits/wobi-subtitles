@@ -1,4 +1,5 @@
 name: Validate Subtitle Worker Code
+# Covers ephemeral source validation, DNS/SSRF rules, and safe provider header handling.
 
 on:
   push:
