@@ -80,6 +80,41 @@ class ReferenceUrlTests(unittest.TestCase):
 
 
 class SafeDefaultTests(unittest.TestCase):
+    def test_v2_partial_manifest_is_skipped(self):
+        import tempfile
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            manifest_file = Path(folder) / "manifest.json"
+            manifest_file.write_text(
+                json.dumps({
+                    "schema_version": 2,
+                    "status": "partial",
+                    "candidates": [
+                        {"id": "progressive", "file": "manifest.json", "is_progressive": True}
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            report = worker.process_manifest(manifest_file, None, 8)
+            self.assertEqual(report["status"], "SKIPPED_STATUS_PARTIAL")
+            self.assertFalse(report["published"])
+            worker.report_path(manifest_file).unlink(missing_ok=True)
+
+    def test_v2_alignment_ignores_progressive_and_non_vtt_candidates(self):
+        manifest = {
+            "schema_version": 2,
+            "status": "completed",
+            "candidates": [
+                {"id": "progressive", "file": "manifest.json", "is_progressive": True},
+                {"id": "json", "file": "manifest.json"},
+                {"id": "final", "file": "full.vtt"},
+                {"id": "chunk", "file": "chunks/chunk_00000.vtt"},
+            ],
+        }
+        self.assertEqual(
+            [item["id"] for item in worker.usable_candidates(manifest)],
+            ["final", "chunk"],
+        )
+
     def test_no_reference_only_writes_report(self):
         base = ROOT / "movies" / "999999" / "en"
         base.mkdir(parents=True, exist_ok=True)
