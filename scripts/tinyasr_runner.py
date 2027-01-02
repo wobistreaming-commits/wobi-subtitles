@@ -1,0 +1,794 @@
+"""Wobi TinyASR Runner for GitHub Actions & Server Workers.
+
+Design invariants:
+  - NO on-device TinyASR and NO user model downloads.
+  - NO Sinhala translation — outputs source-audio WebVTT only.
+  - Strict authorized source access gate: never bypasses DRM or fabricates
+    transcripts; explicitly marks `blocked_source_access` if media is unavailable.
+  - Supports TWO execution modes:
+      1. `queue`: claims deduplicated jobs from Supabase `wobi-subtitles` Edge
+         Function (`worker/claim`, `heartbeat`, progressive `publish-chunk`,
+         resume-skipping completed chunks, `finalize`, `fail`).
+      2. `direct`: runs on an explicit authorized `media_url` from
+         `workflow_dispatch` and writes immutable `chunks/chunk_00000.vtt`,
+         `full.vtt`, and v2 `manifest.json` directly into the repo checkout.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from vtt_validator import (  # noqa: E402
+    VttCue,
+    WordToken,
+    build_v2_manifest_dict,
+    build_vtt,
+    compute_coverage_ratio,
+    group_words_into_cues,
+    merge_chunk_cues_with_overlap_dedupe,
+    parse_and_validate_vtt,
+)
+
+LOG = logging.getLogger("wobi.tinyasr.runner")
+
+
+@dataclass(frozen=True)
+class RunnerConfig:
+    mode: str  # "queue" or "direct"
+    coordinator_url: Optional[str]
+    worker_secret: Optional[str]
+    worker_id: str
+    tinyasr_cli_bin: str
+    model_path: str
+    vad_path: str
+    model_version: str
+    source_resolver_url: Optional[str]
+    source_resolver_token: Optional[str]
+    direct_media_url: Optional[str]
+    direct_type: str
+    direct_tmdb_id: int
+    direct_season: int
+    direct_episode: int
+    direct_lang: str
+    repo_root: Path
+    github_repo: str
+    github_branch: str
+    chunk_seconds: int = 120
+    overlap_seconds: int = 3
+    lease_seconds: int = 300
+    heartbeat_seconds: int = 45
+    max_jobs: int = 5
+    ffmpeg_bin: str = "ffmpeg"
+    ffprobe_bin: str = "ffprobe"
+
+    @staticmethod
+    def from_env() -> "RunnerConfig":
+        raw_mode = os.environ.get("WOBI_RUNNER_MODE", "").strip().lower()
+        coord = os.environ.get("WOBI_COORDINATOR_URL", "").strip().rstrip("/") or None
+        secret = os.environ.get("WOBI_ASR_WORKER_SECRET", "").strip() or None
+        direct_media = os.environ.get("WOBI_DIRECT_MEDIA_URL", "").strip() or None
+
+        if raw_mode not in ("queue", "direct"):
+            raw_mode = "queue" if (coord and secret) else "direct"
+
+        return RunnerConfig(
+            mode=raw_mode,
+            coordinator_url=coord,
+            worker_secret=secret,
+            worker_id=os.environ.get("WOBI_WORKER_ID", f"gha-tinyasr-{os.getpid()}").strip(),
+            tinyasr_cli_bin=os.environ.get("TINYASR_CLI_BIN", "tinyasr-cli").strip() or "tinyasr-cli",
+            model_path=os.environ.get("TINYASR_MODEL_PATH", "").strip(),
+            vad_path=os.environ.get("TINYASR_VAD_PATH", "").strip(),
+            model_version=os.environ.get("TINYASR_MODEL_VERSION", "tinyasr-v1").strip() or "tinyasr-v1",
+            source_resolver_url=os.environ.get("WOBI_AUTHORIZED_SOURCE_URL", "").strip() or None,
+            source_resolver_token=os.environ.get("WOBI_AUTHORIZED_SOURCE_TOKEN", "").strip() or None,
+            direct_media_url=direct_media,
+            direct_type=(os.environ.get("WOBI_CONTENT_TYPE", "movie").strip().lower() or "movie"),
+            direct_tmdb_id=int(os.environ.get("WOBI_TMDB_ID", "0") or 0),
+            direct_season=int(os.environ.get("WOBI_SEASON", "0") or 0),
+            direct_episode=int(os.environ.get("WOBI_EPISODE", "0") or 0),
+            direct_lang=(os.environ.get("WOBI_LANGUAGE", "en").strip().lower() or "en"),
+            repo_root=Path(os.environ.get("WOBI_REPO_ROOT", ".")).resolve(),
+            github_repo=os.environ.get("GITHUB_SUBTITLES_REPO", "wobistreaming-commits/wobi-subtitles").strip(),
+            github_branch=os.environ.get("GITHUB_SUBTITLES_BRANCH", "main").strip() or "main",
+            chunk_seconds=max(30, min(300, int(os.environ.get("CHUNK_SECONDS", "120")))),
+            overlap_seconds=max(0, min(10, int(os.environ.get("OVERLAP_SECONDS", "3")))),
+            lease_seconds=max(60, min(900, int(os.environ.get("LEASE_SECONDS", "300")))),
+            heartbeat_seconds=max(15, min(120, int(os.environ.get("HEARTBEAT_SECONDS", "45")))),
+            max_jobs=max(1, min(20, int(os.environ.get("WOBI_MAX_JOBS", "5")))),
+            ffmpeg_bin=os.environ.get("FFMPEG_BIN", "ffmpeg").strip() or "ffmpeg",
+            ffprobe_bin=os.environ.get("FFPROBE_BIN", "ffprobe").strip() or "ffprobe",
+        )
+
+
+def build_asset_key(
+    content_type: str,
+    tmdb_id: int,
+    season: int,
+    episode: int,
+    language: str,
+    model_version: str = "tinyasr-v1",
+) -> str:
+    base = f"movie:{tmdb_id}" if content_type == "movie" else f"tv:{tmdb_id}:s{season}:e{episode}"
+    return f"{base}:{language}:{model_version}"
+
+
+def build_base_dir(
+    content_type: str,
+    tmdb_id: int,
+    season: int,
+    episode: int,
+    language: str,
+) -> str:
+    if content_type == "tv":
+        return f"tv/{tmdb_id}/s{season}/e{episode}/{language}"
+    return f"movies/{tmdb_id}/{language}"
+
+
+def build_ffmpeg_extract_wav_cmd(
+    ffmpeg_bin: str,
+    input_path_or_url: str,
+    output_wav_path: Path,
+    *,
+    start_sec: float,
+    duration_sec: float,
+) -> List[str]:
+    """Build a shell-free FFmpeg command producing 16 kHz mono PCM s16le WAV."""
+    if start_sec < 0 or duration_sec <= 0:
+        raise ValueError("Invalid FFmpeg segment range")
+    return [
+        ffmpeg_bin,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-ss",
+        f"{start_sec:.3f}",
+        "-t",
+        f"{duration_sec:.3f}",
+        "-i",
+        input_path_or_url,
+        "-vn",
+        "-sn",
+        "-dn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-acodec",
+        "pcm_s16le",
+        "-y",
+        str(output_wav_path),
+    ]
+
+
+def probe_duration_ms(ffprobe_bin: str, media_source: str) -> Optional[int]:
+    """Query media duration via ffprobe using argument list (shell=False)."""
+    if not shutil.which(ffprobe_bin):
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                media_source,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        val = float(proc.stdout.strip())
+        return int(val * 1000) if val > 0 else None
+    except Exception:
+        return None
+
+
+def parse_tinyasr_jsonl(jsonl_text: str, *, offset_ms: int = 0) -> List[VttCue]:
+    """Parse JSONL word/segment events emitted by `tinyasr-cli` into offset-shifted VttCues."""
+    words: List[WordToken] = []
+    for raw_line in jsonl_text.splitlines():
+        line = raw_line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        event_type = str(obj.get("type", "commit")).lower()
+        if event_type in ("partial", "replace"):
+            continue
+
+        # Support both `{"text","start","end"}` (seconds) and `{"text","start_ms","end_ms"}`
+        text = str(obj.get("text", "")).strip()
+        if not text:
+            continue
+        if "start_ms" in obj and "end_ms" in obj:
+            s_ms = int(obj["start_ms"])
+            e_ms = int(obj["end_ms"])
+        elif "start" in obj and "end" in obj:
+            s_ms = int(round(float(obj["start"]) * 1000.0))
+            e_ms = int(round(float(obj["end"]) * 1000.0))
+        else:
+            continue
+        if e_ms <= s_ms:
+            e_ms = s_ms + 120
+        words.append(WordToken(text=text, start_ms=offset_ms + s_ms, end_ms=offset_ms + e_ms))
+
+    return group_words_into_cues(words)
+
+
+class TinyAsrCliEngine:
+    """Runs the compiled `tinyasr-cli` binary (linked to dkaraush/tinyasr libtinyasr.a)."""
+
+    def __init__(self, cli_bin: str, model_path: str, vad_path: str) -> None:
+        self.cli_bin = cli_bin
+        self.model_path = model_path
+        self.vad_path = vad_path
+
+    def is_ready(self) -> bool:
+        bin_exists = bool(shutil.which(self.cli_bin)) or Path(self.cli_bin).is_file()
+        return (
+            bin_exists
+            and bool(self.model_path)
+            and Path(self.model_path).is_file()
+            and bool(self.vad_path)
+            and Path(self.vad_path).is_file()
+        )
+
+    def transcribe_wav_chunk(
+        self,
+        wav_path: Path,
+        *,
+        offset_ms: int,
+        language: str,
+    ) -> List[VttCue]:
+        if not self.is_ready():
+            raise RuntimeError("TINYASR_MODEL_NOT_READY")
+        cmd = [
+            self.cli_bin,
+            "--model",
+            self.model_path,
+            "--vad",
+            self.vad_path,
+            "--lang",
+            language,
+            "--wav",
+            str(wav_path),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"TINYASR_CLI_EXIT_{proc.returncode}: {proc.stderr[:240]}")
+        return parse_tinyasr_jsonl(proc.stdout, offset_ms=offset_ms)
+
+
+class CoordinatorClient:
+    """Authenticated HTTP client for Supabase `wobi-subtitles` Edge Function."""
+
+    def __init__(self, coord_url: str, worker_secret: str, worker_id: str, lease_seconds: int) -> None:
+        self._coord_url = coord_url.rstrip("/")
+        self._secret = worker_secret
+        self._worker_id = worker_id
+        self._lease_seconds = lease_seconds
+
+    def _post(self, action: str, payload: Dict[str, Any], timeout: int = 30) -> Dict[str, Any]:
+        url = f"{self._coord_url}/{action.lstrip('/')}"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self._secret}",
+                "User-Agent": "wobi-tinyasr-gha-runner/2.0",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            raise RuntimeError(f"Coordinator HTTP {exc.code} on {action}: {detail}") from exc
+
+    def claim(self, lease_token: str) -> Dict[str, Any]:
+        return self._post(
+            "worker/claim",
+            {
+                "worker_id": self._worker_id,
+                "lease_token": lease_token,
+                "lease_seconds": self._lease_seconds,
+            },
+        )
+
+    def heartbeat(self, asset_key: str, lease_token: str, progress_ms: int) -> Dict[str, Any]:
+        return self._post(
+            "worker/heartbeat",
+            {
+                "asset_key": asset_key,
+                "worker_id": self._worker_id,
+                "lease_token": lease_token,
+                "lease_seconds": self._lease_seconds,
+                "last_progress_ms": progress_ms,
+            },
+        )
+
+    def publish_chunk(
+        self,
+        *,
+        asset_key: str,
+        lease_token: str,
+        chunk_index: int,
+        start_ms: int,
+        end_ms: int,
+        vtt: str,
+        checksum_sha256: str,
+        duration_ms: int,
+    ) -> Dict[str, Any]:
+        return self._post(
+            "worker/publish-chunk",
+            {
+                "asset_key": asset_key,
+                "worker_id": self._worker_id,
+                "lease_token": lease_token,
+                "chunk_index": chunk_index,
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "vtt": vtt,
+                "checksum_sha256": checksum_sha256,
+                "duration_ms": duration_ms,
+            },
+        )
+
+    def finalize(
+        self,
+        *,
+        asset_key: str,
+        lease_token: str,
+        vtt: str,
+        checksum_sha256: str,
+        coverage_ratio: float,
+        duration_ms: int,
+    ) -> Dict[str, Any]:
+        return self._post(
+            "worker/finalize",
+            {
+                "asset_key": asset_key,
+                "worker_id": self._worker_id,
+                "lease_token": lease_token,
+                "vtt": vtt,
+                "checksum_sha256": checksum_sha256,
+                "coverage_ratio": coverage_ratio,
+                "duration_ms": duration_ms,
+            },
+        )
+
+    def fail(
+        self,
+        *,
+        asset_key: str,
+        lease_token: str,
+        error_code: str,
+        blocked_source_access: bool = False,
+        retry_after_seconds: int = 300,
+    ) -> Dict[str, Any]:
+        return self._post(
+            "worker/fail",
+            {
+                "asset_key": asset_key,
+                "worker_id": self._worker_id,
+                "lease_token": lease_token,
+                "error_code": error_code,
+                "blocked_source_access": blocked_source_access,
+                "retry_after_seconds": retry_after_seconds,
+            },
+        )
+
+
+def resolve_authorized_media_source(
+    cfg: RunnerConfig,
+    job: Dict[str, Any],
+) -> Tuple[Optional[str], Optional[int]]:
+    """Resolve an authorized HTTPS media source or local file path; never bypasses DRM."""
+    if cfg.direct_media_url and cfg.direct_media_url.startswith("https://"):
+        return cfg.direct_media_url, probe_duration_ms(cfg.ffprobe_bin, cfg.direct_media_url)
+
+    if not cfg.source_resolver_url or not cfg.source_resolver_url.startswith("https://"):
+        return None, None
+
+    payload = {
+        "asset_key": job.get("asset_key"),
+        "content_type": job.get("content_type"),
+        "tmdb_id": job.get("tmdb_id"),
+        "season": job.get("season", 0),
+        "episode": job.get("episode", 0),
+    }
+    headers = {"Content-Type": "application/json", "User-Agent": "wobi-tinyasr-gha-runner/2.0"}
+    if cfg.source_resolver_token:
+        headers["Authorization"] = f"Bearer {cfg.source_resolver_token}"
+
+    req = urllib.request.Request(
+        cfg.source_resolver_url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers=headers,
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            media_url = body.get("media_url")
+            duration_ms = body.get("duration_ms")
+            if isinstance(media_url, str) and media_url.startswith(("https://", "/")):
+                dur = int(duration_ms) if isinstance(duration_ms, (int, float)) and duration_ms > 0 else probe_duration_ms(cfg.ffprobe_bin, media_url)
+                return media_url, dur
+            return None, None
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("Authorized source lookup failed for %s: %s", job.get("asset_key"), exc)
+        return None, None
+
+
+def _extract_existing_completed_chunks(job: Dict[str, Any]) -> Tuple[Set[int], List[Tuple[int, int]]]:
+    done_indices: Set[int] = set()
+    done_ranges: List[Tuple[int, int]] = []
+    for item in job.get("chunks") or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("state", "")).lower() != "completed":
+            continue
+        idx = item.get("chunk_index")
+        s_ms = item.get("start_ms")
+        e_ms = item.get("end_ms")
+        if isinstance(idx, int) and isinstance(s_ms, (int, float)) and isinstance(e_ms, (int, float)) and e_ms > s_ms:
+            done_indices.add(idx)
+            done_ranges.append((int(s_ms), int(e_ms)))
+    return done_indices, done_ranges
+
+
+def _fetch_existing_chunk_cues(raw_base: str, chunk: Dict[str, Any]) -> List[VttCue]:
+    vtt_path = str(chunk.get("vtt_path", "")).strip()
+    if not raw_base or not vtt_path:
+        return []
+    url = f"{raw_base}/{vtt_path}"
+    try:
+        with urllib.request.urlopen(url, timeout=15) as resp:
+            text = resp.read().decode("utf-8")
+        cues, _, _ = parse_and_validate_vtt(text)
+        return cues
+    except Exception:
+        return []
+
+
+def run_queue_job(
+    cfg: RunnerConfig,
+    client: CoordinatorClient,
+    engine: TinyAsrCliEngine,
+    job: Dict[str, Any],
+    lease_token: str,
+) -> str:
+    asset_key = str(job["asset_key"])
+    language = str(job.get("language", "en"))
+
+    media_source, duration_ms = resolve_authorized_media_source(cfg, job)
+    if not media_source:
+        LOG.warning("Job %s marked blocked_source_access (no authorized source).", asset_key)
+        client.fail(
+            asset_key=asset_key,
+            lease_token=lease_token,
+            error_code="SOURCE_ACCESS_BLOCKED",
+            blocked_source_access=True,
+        )
+        return "blocked_source_access"
+
+    if not engine.is_ready():
+        client.fail(
+            asset_key=asset_key,
+            lease_token=lease_token,
+            error_code="TINYASR_MODEL_NOT_READY",
+            blocked_source_access=False,
+            retry_after_seconds=600,
+        )
+        return "model_not_ready"
+
+    if not duration_ms or duration_ms <= 0:
+        client.fail(
+            asset_key=asset_key,
+            lease_token=lease_token,
+            error_code="DURATION_UNKNOWN",
+            blocked_source_access=False,
+        )
+        return "duration_unknown"
+
+    stop_hb = threading.Event()
+    progress_state = {"ms": int(job.get("last_progress_ms", 0) or 0)}
+
+    def _heartbeat_loop() -> None:
+        while not stop_hb.wait(cfg.heartbeat_seconds):
+            try:
+                client.heartbeat(asset_key, lease_token, progress_state["ms"])
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("Heartbeat failed for %s: %s", asset_key, exc)
+
+    hb_thread = threading.Thread(target=_heartbeat_loop, daemon=True)
+    hb_thread.start()
+
+    try:
+        chunk_ms = cfg.chunk_seconds * 1000
+        overlap_ms = cfg.overlap_seconds * 1000
+        done_indices, completed_ranges = _extract_existing_completed_chunks(job)
+        raw_base = f"https://raw.githubusercontent.com/{cfg.github_repo}/{cfg.github_branch}" if cfg.github_repo else ""
+        chunk_cue_lists: List[List[VttCue]] = []
+
+        # Reuse already-completed chunks on recovery so we never re-transcribe finished segments.
+        for existing in job.get("chunks") or []:
+            if isinstance(existing, dict) and str(existing.get("state", "")).lower() == "completed":
+                reused = _fetch_existing_chunk_cues(raw_base, existing)
+                if reused:
+                    chunk_cue_lists.append(reused)
+
+        with tempfile.TemporaryDirectory(prefix="wobi_tinyasr_") as tmp:
+            tmp_dir = Path(tmp)
+            chunk_index = 0
+            start_ms = 0
+            while start_ms < duration_ms:
+                end_ms = min(duration_ms, start_ms + chunk_ms)
+                if chunk_index in done_indices:
+                    LOG.info("Skipping already completed chunk %d for %s", chunk_index, asset_key)
+                    chunk_index += 1
+                    start_ms += chunk_ms
+                    continue
+
+                extract_end_ms = min(duration_ms, end_ms + overlap_ms)
+                wav_path = tmp_dir / f"chunk_{chunk_index:05d}.wav"
+                cmd = build_ffmpeg_extract_wav_cmd(
+                    cfg.ffmpeg_bin,
+                    media_source,
+                    wav_path,
+                    start_sec=start_ms / 1000.0,
+                    duration_sec=(extract_end_ms - start_ms) / 1000.0,
+                )
+                subprocess.run(cmd, check=True, timeout=240)
+
+                raw_cues = engine.transcribe_wav_chunk(wav_path, offset_ms=start_ms, language=language)
+                chunk_vtt = build_vtt(raw_cues)
+                validated_cues, normalized_vtt, digest = parse_and_validate_vtt(chunk_vtt, max_duration_ms=duration_ms)
+                client.publish_chunk(
+                    asset_key=asset_key,
+                    lease_token=lease_token,
+                    chunk_index=chunk_index,
+                    start_ms=start_ms,
+                    end_ms=end_ms,
+                    vtt=normalized_vtt,
+                    checksum_sha256=digest,
+                    duration_ms=duration_ms,
+                )
+                chunk_cue_lists.append(validated_cues)
+                completed_ranges.append((start_ms, end_ms))
+                progress_state["ms"] = max(progress_state["ms"], end_ms)
+                wav_path.unlink(missing_ok=True)
+                chunk_index += 1
+                start_ms += chunk_ms
+
+        merged = merge_chunk_cues_with_overlap_dedupe(chunk_cue_lists)
+        final_vtt = build_vtt(merged)
+        _, normalized_final, final_sha = parse_and_validate_vtt(final_vtt, max_duration_ms=duration_ms)
+        coverage = compute_coverage_ratio(completed_ranges, duration_ms)
+        client.finalize(
+            asset_key=asset_key,
+            lease_token=lease_token,
+            vtt=normalized_final,
+            checksum_sha256=final_sha,
+            coverage_ratio=coverage,
+            duration_ms=duration_ms,
+        )
+        return "completed"
+    except Exception as exc:  # noqa: BLE001
+        LOG.exception("Job %s failed", asset_key)
+        client.fail(
+            asset_key=asset_key,
+            lease_token=lease_token,
+            error_code=type(exc).__name__.upper()[:60],
+            blocked_source_access=False,
+        )
+        return "failed"
+    finally:
+        stop_hb.set()
+        hb_thread.join(timeout=2.0)
+
+
+def run_direct_job(cfg: RunnerConfig, engine: TinyAsrCliEngine) -> int:
+    """Standalone workflow_dispatch mode writing chunks + full.vtt + v2 manifest.json locally."""
+    if cfg.direct_tmdb_id <= 0:
+        LOG.error("WOBI_TMDB_ID must be > 0 in direct mode.")
+        return 2
+    if cfg.direct_type == "tv" and (cfg.direct_season <= 0 or cfg.direct_episode <= 0):
+        LOG.error("WOBI_SEASON and WOBI_EPISODE must be > 0 for TV in direct mode.")
+        return 2
+    if not cfg.direct_media_url or not cfg.direct_media_url.startswith("https://"):
+        LOG.warning("No authorized HTTPS media_url provided; status=blocked_source_access (zero fabricated output).")
+        return 0
+    if not engine.is_ready():
+        LOG.error("TINYASR_CLI_BIN / model / VAD not ready.")
+        return 3
+
+    duration_ms = probe_duration_ms(cfg.ffprobe_bin, cfg.direct_media_url)
+    if not duration_ms or duration_ms <= 0:
+        LOG.error("Unable to probe media duration for authorized source.")
+        return 4
+
+    asset_key = build_asset_key(
+        cfg.direct_type,
+        cfg.direct_tmdb_id,
+        cfg.direct_season,
+        cfg.direct_episode,
+        cfg.direct_lang,
+        cfg.model_version,
+    )
+    rel_base = build_base_dir(
+        cfg.direct_type,
+        cfg.direct_tmdb_id,
+        cfg.direct_season,
+        cfg.direct_episode,
+        cfg.direct_lang,
+    )
+    out_dir = cfg.repo_root / rel_base
+    chunks_dir = out_dir / "chunks"
+    chunks_dir.mkdir(parents=True, exist_ok=True)
+    manifest_rel = f"{rel_base}/manifest.json"
+    manifest_file = cfg.repo_root / manifest_rel
+
+    chunk_ms = cfg.chunk_seconds * 1000
+    overlap_ms = cfg.overlap_seconds * 1000
+    chunks_meta: List[Dict[str, Any]] = []
+    completed_ranges: List[Tuple[int, int]] = []
+    chunk_cue_lists: List[List[VttCue]] = []
+
+    with tempfile.TemporaryDirectory(prefix="wobi_tinyasr_direct_") as tmp:
+        tmp_dir = Path(tmp)
+        chunk_index = 0
+        start_ms = 0
+        while start_ms < duration_ms:
+            end_ms = min(duration_ms, start_ms + chunk_ms)
+            chunk_rel = f"{rel_base}/chunks/chunk_{chunk_index:05d}.vtt"
+            chunk_file = cfg.repo_root / chunk_rel
+
+            if chunk_file.exists():
+                existing_text = chunk_file.read_text(encoding="utf-8")
+                cues, _, digest = parse_and_validate_vtt(existing_text, max_duration_ms=duration_ms)
+                chunks_meta.append(
+                    {
+                        "chunk_index": chunk_index,
+                        "start_ms": start_ms,
+                        "end_ms": end_ms,
+                        "state": "completed",
+                        "vtt_path": chunk_rel,
+                        "checksum_sha256": digest,
+                        "cue_count": len(cues),
+                    }
+                )
+                chunk_cue_lists.append(cues)
+                completed_ranges.append((start_ms, end_ms))
+                chunk_index += 1
+                start_ms += chunk_ms
+                continue
+
+            extract_end_ms = min(duration_ms, end_ms + overlap_ms)
+            wav_path = tmp_dir / f"chunk_{chunk_index:05d}.wav"
+            cmd = build_ffmpeg_extract_wav_cmd(
+                cfg.ffmpeg_bin,
+                cfg.direct_media_url,
+                wav_path,
+                start_sec=start_ms / 1000.0,
+                duration_sec=(extract_end_ms - start_ms) / 1000.0,
+            )
+            subprocess.run(cmd, check=True, timeout=240)
+
+            raw_cues = engine.transcribe_wav_chunk(wav_path, offset_ms=start_ms, language=cfg.direct_lang)
+            chunk_vtt = build_vtt(raw_cues)
+            validated_cues, normalized_vtt, digest = parse_and_validate_vtt(chunk_vtt, max_duration_ms=duration_ms)
+            chunk_file.write_text(normalized_vtt, encoding="utf-8")
+
+            chunks_meta.append(
+                {
+                    "chunk_index": chunk_index,
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                    "state": "completed",
+                    "vtt_path": chunk_rel,
+                    "checksum_sha256": digest,
+                    "cue_count": len(validated_cues),
+                }
+            )
+            chunk_cue_lists.append(validated_cues)
+            completed_ranges.append((start_ms, end_ms))
+            wav_path.unlink(missing_ok=True)
+            chunk_index += 1
+            start_ms += chunk_ms
+
+    merged = merge_chunk_cues_with_overlap_dedupe(chunk_cue_lists)
+    final_vtt = build_vtt(merged)
+    final_cues, normalized_final, final_sha = parse_and_validate_vtt(final_vtt, max_duration_ms=duration_ms)
+    final_rel = f"{rel_base}/full.vtt"
+    (cfg.repo_root / final_rel).write_text(normalized_final, encoding="utf-8")
+
+    coverage = compute_coverage_ratio(completed_ranges, duration_ms)
+    status = "completed" if coverage >= 0.85 else "partial"
+    manifest = build_v2_manifest_dict(
+        asset_key=asset_key,
+        content_type=cfg.direct_type,
+        tmdb_id=cfg.direct_tmdb_id,
+        season=cfg.direct_season if cfg.direct_type == "tv" else None,
+        episode=cfg.direct_episode if cfg.direct_type == "tv" else None,
+        language=cfg.direct_lang,
+        model_version=cfg.model_version,
+        status=status,
+        duration_ms=duration_ms,
+        coverage_ratio=coverage,
+        completed_ranges=completed_ranges,
+        chunks=chunks_meta,
+        repo=cfg.github_repo,
+        branch=cfg.github_branch,
+        manifest_path=manifest_rel,
+        final_vtt_path=final_rel if status == "completed" else None,
+        checksum_sha256=final_sha if status == "completed" else None,
+        total_cues=len(final_cues),
+    )
+    manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    LOG.info("Direct TinyASR finished for %s (status=%s, cues=%d, coverage=%.2f)", asset_key, status, len(final_cues), coverage)
+    return 0
+
+
+def main() -> int:
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    cfg = RunnerConfig.from_env()
+    engine = TinyAsrCliEngine(cfg.tinyasr_cli_bin, cfg.model_path, cfg.vad_path)
+
+    if cfg.mode == "direct":
+        return run_direct_job(cfg, engine)
+
+    if not cfg.coordinator_url or not cfg.worker_secret:
+        LOG.error("Queue mode requires WOBI_COORDINATOR_URL and WOBI_ASR_WORKER_SECRET.")
+        return 2
+
+    client = CoordinatorClient(cfg.coordinator_url, cfg.worker_secret, cfg.worker_id, cfg.lease_seconds)
+    processed = 0
+    while processed < cfg.max_jobs:
+        lease_token = secrets.token_urlsafe(32)
+        job = client.claim(lease_token)
+        if not job.get("claimed"):
+            LOG.info("No pending TinyASR jobs in queue (processed=%d).", processed)
+            break
+        result = run_queue_job(cfg, client, engine, job, lease_token)
+        LOG.info("Processed job %s -> %s", job.get("asset_key"), result)
+        processed += 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
