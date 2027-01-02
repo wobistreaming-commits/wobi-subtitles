@@ -38,3 +38,7 @@ Open **Actions → Auto-Translate Subtitles to Sinhala (Wobi) → Run workflow**
 ```bash
 python3 scripts/test_translate_si.py
 ```
+
+## English subtitle auto-alignment
+
+See [ALIGNMENT.md](ALIGNMENT.md) for the optional ALASS + FFsubsync workflow. It runs separately from the Sinhala translation workflow and only publishes a synchronized VTT when an authorized target-audio reference is supplied and both alignment engines pass the configured validation gate. Without target audio, the workflow creates a `NEEDS_REFERENCE_MEDIA` report and leaves source subtitles untouched.
