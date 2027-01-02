@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "tmdb_id": 226102,
+  "type": "tv",
+  "season": 2,
+  "episode": 3,
+  "language": "si",
+  "updated_at": "2027-01-02T06:28:57Z",
+  "candidates": [
+    {
+      "id": "idx_0",
+      "file": "1_release.vtt",
+      "label": "Sinhala · Release #1",
+      "release_name": "[𝐜𝐅𝐩𝐑] 𝐂𝐑𝐀𝐒𝐇 𝟐 𝐒𝟎𝟐𝐄𝟎𝟑 (𝟐𝟎𝟐𝟔) 𝐕𝐊 𝐖𝐄𝐁",
+      "source_tag": "Release",
+      "score": 20,
+      "cue_count": 979,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/tv/226102/s2/e3/si/1_release.vtt"
+    }
+  ]
+}
