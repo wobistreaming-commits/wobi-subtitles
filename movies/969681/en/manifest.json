@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "tmdb_id": 969681,
+  "type": "movie",
+  "language": "en",
+  "updated_at": "2027-01-02T11:35:09.116Z",
+  "candidates": [
+    {
+      "id": "idx_3",
+      "file": "1_webdl.vtt",
+      "label": "English · WEB-DL #1",
+      "release_name": "Spider-Man.Brand.New.Day.2026.Extended.Cut.1080p.MA.WEB-DL.DDP5.1.H.264-ASTRiD_[eng]",
+      "source_tag": "WEB-DL",
+      "score": 76,
+      "cue_count": 2015,
+      "hi": false,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/1_webdl.vtt"
+    },
+    {
+      "id": "idx_5",
+      "file": "2_webrip.vtt",
+      "label": "English · WEBRip #1",
+      "release_name": "Spider-Man.Brand.New.Day.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "source_tag": "WEBRip",
+      "score": 74,
+      "cue_count": 1854,
+      "hi": false,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/2_webrip.vtt"
+    },
+    {
+      "id": "idx_8",
+      "file": "3_bluray.vtt",
+      "label": "English · BluRay #1",
+      "release_name": "Spider-Man.Brand.New.Day.2026.UHD.BluRay.2160p.HEVC.Atmos.TrueHD7.1-MTeam",
+      "source_tag": "BluRay",
+      "score": 44,
+      "cue_count": 1775,
+      "hi": false,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/3_bluray.vtt"
+    },
+    {
+      "id": "idx_1",
+      "file": "4_webdl.vtt",
+      "label": "English · WEB-DL #2",
+      "release_name": "Smile.2.2024.1080p.AMZN.WEB-DL.DDP5.1.Atmos.H.264.ms",
+      "source_tag": "WEB-DL",
+      "provider_tag": "AMZN",
+      "score": 55,
+      "cue_count": 1234,
+      "hi": true,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/4_webdl.vtt"
+    },
+    {
+      "id": "idx_6",
+      "file": "5_webrip.vtt",
+      "label": "English · WEBRip #2",
+      "release_name": "Spider-Man.Brand.New.Day.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "source_tag": "WEBRip",
+      "score": 74,
+      "cue_count": 1775,
+      "hi": false,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/5_webrip.vtt"
+    },
+    {
+      "id": "idx_2",
+      "file": "6_webdl.vtt",
+      "label": "English · WEB-DL #3",
+      "release_name": "Spider-Man.Brand.New.Day.2026.Extended.Cut.1080p.MA.WEB-DL.DDP5.1.H.264-ASTRiD_SDH_[eng]",
+      "source_tag": "WEB-DL",
+      "score": 41,
+      "cue_count": 2681,
+      "hi": true,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/6_webdl.vtt"
+    },
+    {
+      "id": "idx_4",
+      "file": "7_webrip.vtt",
+      "label": "English · WEBRip #3",
+      "release_name": "Spider-Man.Brand.New.Day.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir",
+      "source_tag": "WEBRip",
+      "score": 39,
+      "cue_count": 2475,
+      "hi": true,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/7_webrip.vtt"
+    },
+    {
+      "id": "idx_0",
+      "file": "8_bluray.vtt",
+      "label": "English · BluRay #2",
+      "release_name": "Spider-Man.Brand.New.Day.2026.BluRay.Remux.FraMeSToR+MTeam+PSA+YTS+New.Extended.Release",
+      "source_tag": "BluRay",
+      "score": 38,
+      "cue_count": 1854,
+      "hi": false,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/8_bluray.vtt"
+    },
+    {
+      "id": "idx_7",
+      "file": "9_bluray.vtt",
+      "label": "English · BluRay #3",
+      "release_name": "Spider-Man.Brand.New.Day.2026.BLURAY.1080p.BluRay.x264.AAC5.1-[YTS.GG - YTS.BZ]",
+      "source_tag": "BluRay",
+      "score": 9,
+      "cue_count": 2477,
+      "hi": true,
+      "removed_watermarks": 2,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/9_bluray.vtt"
+    },
+    {
+      "id": "idx_9",
+      "file": "10_bluray.vtt",
+      "label": "English · BluRay #4",
+      "release_name": "Spider-Man.Brnd.New.Day.2026.BluRay.1080p.x264.DTS-HD.MA.5.1-MTeam_SDH_[eng]",
+      "source_tag": "BluRay",
+      "score": 9,
+      "cue_count": 2477,
+      "hi": true,
+      "removed_watermarks": 0,
+      "raw_url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/10_bluray.vtt"
+    }
+  ]
+}
