@@ -259,6 +259,20 @@ def report_path(path: Path) -> Path:
     return REPORTS / (path.relative_to(ROOT).as_posix().replace("/", "__") + ".alignment.json")
 
 
+def usable_candidates(manifest: dict) -> list[dict]:
+    """Return real VTT candidates only; progressive manifest pointers are not subtitles."""
+    candidates = manifest.get("candidates")
+    if not isinstance(candidates, list):
+        return []
+    return [
+        item for item in candidates
+        if isinstance(item, dict)
+        and not item.get("is_progressive")
+        and isinstance(item.get("file"), str)
+        and item["file"].lower().endswith(".vtt")
+    ]
+
+
 def process_manifest(path: Path, reference: str | None, limit: int) -> dict:
     manifest = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or not isinstance(manifest.get("candidates"), list):
@@ -274,6 +288,22 @@ def process_manifest(path: Path, reference: str | None, limit: int) -> dict:
         "reason": "No target audio reference was supplied. Original VTT files were left unchanged.",
         "candidates": [],
     }
+    manifest_status = str(manifest.get("status", "")).strip().lower()
+    schema_version = int(manifest.get("schema_version", 1) or 1)
+    completed_statuses = {"completed", "ready", "done"}
+    if (schema_version >= 2 and manifest_status != "completed") or (
+        manifest_status and manifest_status not in completed_statuses
+    ):
+        status_suffix = manifest_status.upper() if manifest_status else "UNKNOWN"
+        report.update(
+            status=f"SKIPPED_STATUS_{status_suffix}",
+            reason="Only finalized subtitle manifests can be aligned; partial/progressive assets are ignored.",
+        )
+        target = report_path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return report
+
     if not reference:
         target = report_path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -281,7 +311,7 @@ def process_manifest(path: Path, reference: str | None, limit: int) -> dict:
         return report
 
     reference = validate_reference_url(reference)
-    candidates = [item for item in manifest["candidates"] if isinstance(item, dict) and isinstance(item.get("file"), str)]
+    candidates = usable_candidates(manifest)
     candidates = sorted(candidates, key=lambda item: int(item.get("score") or 0), reverse=True)[:limit]
     if not candidates:
         report.update(status="NO_CANDIDATES", reason="Manifest contains no usable subtitle candidates")
