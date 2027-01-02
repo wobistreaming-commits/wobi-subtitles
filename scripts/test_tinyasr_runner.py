@@ -19,8 +19,11 @@ from sync_subtitles import sync_directory_with_reference  # noqa: E402
 from tinyasr_runner import (  # noqa: E402
     RunnerConfig,
     SourceAccessBlockedError,
+    _HLS_EXT_FLAGS_CACHE,
     _extract_existing_completed_chunks,
+    _needs_hls_extension_override,
     _sanitize_ffmpeg_stderr,
+    _supported_hls_extension_args,
     build_asset_key,
     build_base_dir,
     build_ffmpeg_extract_wav_cmd,
@@ -299,6 +302,27 @@ class TinyAsrRunnerTests(unittest.TestCase):
         proc = MagicMock(returncode=0, stdout="N/A\nN/A\n", stderr="")
         run_mock.return_value = proc
         self.assertEqual(probe_duration_ms("ffprobe", "https://media.example.test/stream?token=abc"), 123_456)
+
+    def test_hls_segment_extension_detection_and_override_flags(self) -> None:
+        self.assertTrue(_needs_hls_extension_override("URL <url> is not in allowed_segment_extensions"))
+        self.assertTrue(_needs_hls_extension_override("not a common multimedia extension"))
+        self.assertTrue(_needs_hls_extension_override("set extension_picky to 0"))
+        self.assertFalse(_needs_hls_extension_override("Connection reset by peer"))
+
+        fake_bin = "ffmpeg-modern-test"
+        _HLS_EXT_FLAGS_CACHE.pop(fake_bin, None)
+        help_out = (
+            " -allowed_extensions <string>\n"
+            " -allowed_segment_extensions <string>\n"
+            " -extension_picky <boolean>\n"
+        )
+        with patch("tinyasr_runner.subprocess.run", return_value=MagicMock(stdout=help_out, stderr="")):
+            args = _supported_hls_extension_args(fake_bin)
+        _HLS_EXT_FLAGS_CACHE.pop(fake_bin, None)
+        self.assertEqual(
+            args,
+            ["-allowed_extensions", "ALL", "-allowed_segment_extensions", "ALL", "-extension_picky", "0"],
+        )
 
     @patch("tinyasr_runner.urllib.request.build_opener")
     @patch("tinyasr_runner.validate_public_https_media_url", return_value="https://media.example.test/blocked.m3u8")
