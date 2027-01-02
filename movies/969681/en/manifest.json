@@ -9,7 +9,7 @@
   "model_version": "tinyasr-v1",
   "status": "partial",
   "duration_ms": 8700649,
-  "coverage_ratio": 0.165504895094607,
+  "coverage_ratio": 0.179296969685825,
   "completed_ranges": [
     [
       0,
@@ -58,6 +58,10 @@
     [
       1320000,
       1440000
+    ],
+    [
+      1440000,
+      1560000
     ]
   ],
   "final_vtt_path": null,
@@ -184,6 +188,16 @@
       "url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/chunks/chunk_00011.vtt",
       "checksum_sha256": "61787de02b65c78bde0ca1dfa19d1154808b4a086edc843766a35ede22c365e3",
       "cue_count": 31
+    },
+    {
+      "chunk_index": 12,
+      "start_ms": 1440000,
+      "end_ms": 1560000,
+      "state": "completed",
+      "vtt_path": "movies/969681/en/chunks/chunk_00012.vtt",
+      "url": "https://raw.githubusercontent.com/wobistreaming-commits/wobi-subtitles/main/movies/969681/en/chunks/chunk_00012.vtt",
+      "checksum_sha256": "ba66d348a24885a2f8bee5be0da275208172d30b242315d5dd4aa8f97e40c848",
+      "cue_count": 40
     }
   ],
   "candidates": [
@@ -195,10 +209,10 @@
       "language": "en",
       "label": "EN · Generating…",
       "source_tag": "TinyASR",
-      "cue_count": 322,
+      "cue_count": 362,
       "status": "partial",
       "is_progressive": true
     }
   ],
-  "updated_at": "2027-01-02T13:38:46.430Z"
+  "updated_at": "2027-01-02T13:39:13.966Z"
 }
