@@ -299,6 +299,51 @@ def _raise_for_provider_access_error(stderr: str) -> None:
         raise SourceAccessBlockedError(f"SOURCE_HTTP_{match.group(1)}")
 
 
+_HLS_EXT_FLAGS_CACHE: Dict[str, List[str]] = {}
+
+
+def _supported_hls_extension_args(binary: str) -> List[str]:
+    """Return HLS extension-override flags supported by the installed FFmpeg/ffprobe build."""
+    cached = _HLS_EXT_FLAGS_CACHE.get(binary)
+    if cached is not None:
+        return list(cached)
+    flags: List[str] = []
+    try:
+        proc = subprocess.run(
+            [binary, "-hide_banner", "-h", "demuxer=hls"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        help_text = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+        if "-allowed_extensions" in help_text:
+            flags.extend(["-allowed_extensions", "ALL"])
+        if "-allowed_segment_extensions" in help_text:
+            flags.extend(["-allowed_segment_extensions", "ALL"])
+        if "-extension_picky" in help_text:
+            flags.extend(["-extension_picky", "0"])
+    except Exception:
+        flags = ["-allowed_extensions", "ALL"]
+    if not flags:
+        flags = ["-allowed_extensions", "ALL"]
+    _HLS_EXT_FLAGS_CACHE[binary] = flags
+    return list(flags)
+
+
+def _needs_hls_extension_override(stderr: str) -> bool:
+    low = (stderr or "").lower()
+    return any(
+        marker in low
+        for marker in (
+            "allowed_extensions",
+            "allowed_segment_extensions",
+            "extension_picky",
+            "not a common multimedia extension",
+        )
+    )
+
+
 def build_ffmpeg_extract_wav_cmd(
     ffmpeg_bin: str,
     input_path_or_url: str,
@@ -323,7 +368,7 @@ def build_ffmpeg_extract_wav_cmd(
         "https,tls,tcp,crypto,data",
     ]
     if allow_hls_extensions or is_hls_url(input_path_or_url):
-        command.extend(["-allowed_extensions", "ALL"])
+        command.extend(_supported_hls_extension_args(ffmpeg_bin))
     command.extend([
         "-ss",
         f"{start_sec:.3f}",
@@ -461,7 +506,7 @@ def _run_ffprobe_duration(
 ) -> Tuple[Optional[int], int, str]:
     command = [ffprobe_bin, "-v", "error", "-protocol_whitelist", "https,tls,tcp,crypto,data"]
     if allow_hls_extensions:
-        command.extend(["-allowed_extensions", "ALL"])
+        command.extend(_supported_hls_extension_args(ffprobe_bin))
     if header_block:
         command.extend(["-headers", header_block])
     command.extend([
@@ -498,7 +543,7 @@ def probe_duration_ms(
             )
             if duration_ms is not None:
                 return duration_ms
-            if not allow_hls and "allowed_extensions" in stderr.lower():
+            if not allow_hls and _needs_hls_extension_override(stderr):
                 allow_hls = True
                 duration_ms, rc, stderr = _run_ffprobe_duration(
                     ffprobe_bin,
@@ -891,6 +936,7 @@ def run_queue_job(
             tmp_dir = Path(tmp)
             chunk_index = 0
             start_ms = 0
+            use_hls_flags = is_hls_url(media_source)
             while start_ms < duration_ms:
                 end_ms = min(duration_ms, start_ms + chunk_ms)
                 if chunk_index in done_indices:
@@ -916,7 +962,6 @@ def run_queue_job(
                     except (TypeError, ValueError, OverflowError) as exc:
                         raise SourceAccessBlockedError("SOURCE_ACCESS_EXPIRED") from exc
 
-                allow_hls_ext = is_hls_url(media_source)
                 cmd = build_ffmpeg_extract_wav_cmd(
                     cfg.ffmpeg_bin,
                     media_source,
@@ -924,10 +969,11 @@ def run_queue_job(
                     start_sec=start_ms / 1000.0,
                     duration_sec=(extract_end_ms - start_ms) / 1000.0,
                     headers=media_headers,
-                    allow_hls_extensions=allow_hls_ext,
+                    allow_hls_extensions=use_hls_flags,
                 )
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, check=False)
-                if proc.returncode != 0 and not allow_hls_ext and "allowed_extensions" in (proc.stderr or "").lower():
+                if proc.returncode != 0 and not use_hls_flags and _needs_hls_extension_override(proc.stderr):
+                    use_hls_flags = True
                     cmd = build_ffmpeg_extract_wav_cmd(
                         cfg.ffmpeg_bin,
                         media_source,
@@ -992,11 +1038,16 @@ def run_queue_job(
         )
         return "blocked_source_access"
     except Exception as exc:  # noqa: BLE001
-        LOG.exception("Job %s failed (%s)", asset_key, type(exc).__name__)
+        raw_msg = str(exc).strip()
+        if raw_msg.startswith(("FFMPEG_EXTRACT_FAILED_", "TINYASR_CLI_EXIT_", "TINYASR_MODEL_NOT_READY", "SOURCE_")):
+            safe_err = re.sub(r"[^A-Za-z0-9_:-]", "_", raw_msg.split(":", 1)[0])[:60]
+        else:
+            safe_err = type(exc).__name__.upper()[:60]
+        LOG.exception("Job %s failed (%s)", asset_key, safe_err)
         client.fail(
             asset_key=asset_key,
             lease_token=lease_token,
-            error_code=type(exc).__name__.upper()[:60],
+            error_code=safe_err,
             blocked_source_access=False,
         )
         return "failed"
