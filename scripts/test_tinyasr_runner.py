@@ -128,10 +128,6 @@ class TinyAsrRunnerTests(unittest.TestCase):
         self.assertIn("16000", cmd)
         self.assertIn("pcm_s16le", cmd)
 
-    @patch(
-        "tinyasr_runner.socket.getaddrinfo",
-        return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
-    )
     def test_non_https_credentials_fragment_and_unsupported_ports_are_rejected(self) -> None:
         invalid_urls = [
             "http://media.example.test/video.mp4",
@@ -179,6 +175,10 @@ class TinyAsrRunnerTests(unittest.TestCase):
                 resolve_authorized_media_source(cfg, job)
             preflight.assert_not_called()
 
+    @patch(
+        "tinyasr_runner.socket.getaddrinfo",
+        return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
     def test_public_https_source_url_passes_ssrf_guard(self, _mock_dns) -> None:
         url = "https://media.example.test/video/master.m3u8?token=short-lived"
         self.assertEqual(validate_public_https_media_url(url), url)
@@ -227,7 +227,7 @@ class TinyAsrRunnerTests(unittest.TestCase):
         self.assertNotIn("X-Evil", build_http_header_block(headers))
 
         injected = sanitize_media_headers(
-            {"Referer": "https://provider.example/watch\\r\\nX-Evil: yes"}
+            {"Referer": "https://provider.example/watch\r\nX-Evil: yes"}
         )
         self.assertEqual(injected, {})
 
