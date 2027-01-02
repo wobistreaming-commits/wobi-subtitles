@@ -107,14 +107,13 @@ static float *load_wav_mono_16k_f32(const char *path, size_t *out_samples) {
     return pcm_f32;
 }
 
-static void drain_events(void *session) {
-    char *json_out = NULL;
+static void drain_events(tinyasr_file *session) {
+    const char *json_out = NULL;
     while ((json_out = tinyasr_file_next(session)) != NULL) {
         if (json_out[0] != '\0') {
             fputs(json_out, stdout);
             fputc('\n', stdout);
         }
-        tinyasr_str_free(json_out);
     }
 }
 
@@ -153,7 +152,7 @@ int main(int argc, char **argv) {
     tinyasr_file *session = tinyasr_file_new(models, lang, 0, err, sizeof(err));
     if (!session) {
         fprintf(stderr, "tinyasr_file_new failed: %s\n", err);
-        tinyasr_models_free(models);
+        tinyasr_free(models);
         free(pcm);
         return 5;
     }
@@ -169,7 +168,7 @@ int main(int argc, char **argv) {
     drain_events(session);
 
     tinyasr_file_free(session);
-    tinyasr_models_free(models);
+    tinyasr_free(models);
     free(pcm);
     fflush(stdout);
     return 0;

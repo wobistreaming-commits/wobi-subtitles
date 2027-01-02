@@ -66,6 +66,24 @@ class TinyAsrRunnerTests(unittest.TestCase):
         self.assertEqual(" ".join(cues[0].lines), "Hello world.")
         self.assertEqual(cues[1].start_ms, 14_000)
 
+    def test_parse_tinyasr_jsonl_supports_json_arrays(self) -> None:
+        jsonl = "\n".join(
+            [
+                json.dumps(
+                    [
+                        {"text": "Hello", "start": 0.5, "end": 0.8},
+                        {"text": "TinyASR.", "start": 0.85, "end": 1.4},
+                    ]
+                ),
+                json.dumps([{"text": "Works!", "start": 4.0, "end": 4.5}]),
+            ]
+        )
+        cues = parse_tinyasr_jsonl(jsonl, offset_ms=5_000)
+        self.assertEqual(len(cues), 2)
+        self.assertEqual(cues[0].start_ms, 5_500)
+        self.assertEqual(" ".join(cues[0].lines), "Hello TinyASR.")
+        self.assertEqual(cues[1].start_ms, 9_000)
+
     def test_word_grouping_and_overlap_dedupe(self) -> None:
         words = [
             WordToken("First", 0, 300),

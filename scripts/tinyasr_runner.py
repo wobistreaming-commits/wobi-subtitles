@@ -337,35 +337,40 @@ def probe_duration_ms(
 
 
 def parse_tinyasr_jsonl(jsonl_text: str, *, offset_ms: int = 0) -> List[VttCue]:
-    """Parse JSONL word/segment events emitted by `tinyasr-cli` into offset-shifted VttCues."""
+    """Parse JSONL object or array events emitted by `tinyasr-cli` into offset-shifted VttCues."""
     words: List[WordToken] = []
     for raw_line in jsonl_text.splitlines():
         line = raw_line.strip()
-        if not line or not line.startswith("{"):
+        if not line or (not line.startswith("{") and not line.startswith("[")):
             continue
         try:
-            obj = json.loads(line)
+            parsed = json.loads(line)
         except json.JSONDecodeError:
             continue
-        event_type = str(obj.get("type", "commit")).lower()
-        if event_type in ("partial", "replace"):
-            continue
 
-        # Support both `{"text","start","end"}` (seconds) and `{"text","start_ms","end_ms"}`
-        text = str(obj.get("text", "")).strip()
-        if not text:
-            continue
-        if "start_ms" in obj and "end_ms" in obj:
-            s_ms = int(obj["start_ms"])
-            e_ms = int(obj["end_ms"])
-        elif "start" in obj and "end" in obj:
-            s_ms = int(round(float(obj["start"]) * 1000.0))
-            e_ms = int(round(float(obj["end"]) * 1000.0))
-        else:
-            continue
-        if e_ms <= s_ms:
-            e_ms = s_ms + 120
-        words.append(WordToken(text=text, start_ms=offset_ms + s_ms, end_ms=offset_ms + e_ms))
+        items: List[Any] = parsed if isinstance(parsed, list) else [parsed]
+        for obj in items:
+            if not isinstance(obj, dict):
+                continue
+            event_type = str(obj.get("type", "commit")).lower()
+            if event_type in ("partial", "replace"):
+                continue
+
+            # Support both `{"text","start","end"}` (seconds) and `{"text","start_ms","end_ms"}`
+            text = str(obj.get("text", "")).strip()
+            if not text:
+                continue
+            if "start_ms" in obj and "end_ms" in obj:
+                s_ms = int(obj["start_ms"])
+                e_ms = int(obj["end_ms"])
+            elif "start" in obj and "end" in obj:
+                s_ms = int(round(float(obj["start"]) * 1000.0))
+                e_ms = int(round(float(obj["end"]) * 1000.0))
+            else:
+                continue
+            if e_ms <= s_ms:
+                e_ms = s_ms + 120
+            words.append(WordToken(text=text, start_ms=offset_ms + s_ms, end_ms=offset_ms + e_ms))
 
     return group_words_into_cues(words)
 
