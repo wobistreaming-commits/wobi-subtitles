@@ -14,7 +14,6 @@ on:
         options:
           - queue
           - direct
-          - test
       asset_key:
         description: 'Optional asset key for concurrency grouping (e.g. movie:550:en:tinyasr-v1)'
         required: false
@@ -88,32 +87,17 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Validate queue configuration
-        if: ${{ github.event_name == 'repository_dispatch' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'queue') }}
-        shell: bash
-        env:
-          WOBI_COORDINATOR_URL: ${{ secrets.WOBI_COORDINATOR_URL }}
-          WOBI_ASR_WORKER_SECRET: ${{ secrets.WOBI_ASR_WORKER_SECRET }}
-          WOBI_AUTHORIZED_SOURCE_URL: ${{ secrets.WOBI_AUTHORIZED_SOURCE_URL }}
-        run: |
-          set -euo pipefail
-          [[ "$WOBI_COORDINATOR_URL" == https://* ]] || { echo "::error::Set WOBI_COORDINATOR_URL as an HTTPS GitHub Actions secret."; exit 1; }
-          [[ ${#WOBI_ASR_WORKER_SECRET} -ge 24 ]] || { echo "::error::Set WOBI_ASR_WORKER_SECRET (at least 24 characters) as a GitHub Actions secret."; exit 1; }
-          [[ "$WOBI_AUTHORIZED_SOURCE_URL" == https://* ]] || { echo "::error::Set WOBI_AUTHORIZED_SOURCE_URL to the authorized HTTPS media resolver before processing queue jobs."; exit 1; }
-
       - name: Run TinyASR runner unit tests
         shell: bash
         run: python3 -m unittest discover -s scripts -p "test_*.py" -v
 
       - name: Install FFmpeg and build dependencies
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mode == 'test') }}
         shell: bash
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg build-essential curl gzip
 
       - name: Cache compiled tinyasr-cli binary and model pack
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mode == 'test') }}
         id: tinyasr-cache
         uses: actions/cache@v4
         with:
@@ -123,7 +107,6 @@ jobs:
             tinyasr-linux-x64-
 
       - name: Build tinyasr-cli & fetch TinyASR model pack (cached on runner — never downloaded by users)
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mode == 'test') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -178,14 +161,11 @@ jobs:
           fi
 
       - name: Run TinyASR Subtitle Runner
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mode == 'test') }}
         shell: bash
         env:
           WOBI_RUNNER_MODE: ${{ inputs.mode || (github.event_name == 'repository_dispatch' && 'queue' || 'queue') }}
           WOBI_COORDINATOR_URL: ${{ secrets.WOBI_COORDINATOR_URL }}
           WOBI_ASR_WORKER_SECRET: ${{ secrets.WOBI_ASR_WORKER_SECRET }}
-          WOBI_AUTHORIZED_SOURCE_URL: ${{ secrets.WOBI_AUTHORIZED_SOURCE_URL }}
-          WOBI_AUTHORIZED_SOURCE_TOKEN: ${{ secrets.WOBI_AUTHORIZED_SOURCE_TOKEN }}
           WOBI_DIRECT_MEDIA_URL: ${{ inputs.media_url || '' }}
           WOBI_CONTENT_TYPE: ${{ inputs.content_type || github.event.client_payload.type || 'movie' }}
           WOBI_TMDB_ID: ${{ inputs.tmdb_id || github.event.client_payload.tmdb_id || '0' }}
