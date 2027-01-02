@@ -1,0 +1,232 @@
+name: Generate Subtitles with TinyASR (Wobi)
+
+on:
+  repository_dispatch:
+    types:
+      - tinyasr_generate
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Execution mode: queue (drain Supabase coordinator jobs) or direct (single title)'
+        required: false
+        default: 'queue'
+        type: choice
+        options:
+          - queue
+          - direct
+          - test
+      asset_key:
+        description: 'Optional asset key for concurrency grouping (e.g. movie:550:en:tinyasr-v1)'
+        required: false
+        default: ''
+        type: string
+      content_type:
+        description: 'movie or tv (direct mode)'
+        required: false
+        default: 'movie'
+        type: choice
+        options:
+          - movie
+          - tv
+      tmdb_id:
+        description: 'TMDB ID (direct mode)'
+        required: false
+        default: ''
+        type: string
+      season:
+        description: 'TV season number (direct mode)'
+        required: false
+        default: '0'
+        type: string
+      episode:
+        description: 'TV episode number (direct mode)'
+        required: false
+        default: '0'
+        type: string
+      language:
+        description: 'Source audio language code (e.g. en)'
+        required: false
+        default: 'en'
+        type: string
+      model_pack:
+        description: 'TinyASR Hugging Face model pack basename without .tzf.gz (e.g. en-ru-uk)'
+        required: false
+        default: 'en-ru-uk'
+        type: string
+      media_url:
+        description: 'Optional authorized direct HTTPS media URL (direct mode only; never bypasses DRM)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wobi-tinyasr-${{ github.event.client_payload.asset_key || inputs.asset_key || 'queue' }}
+  cancel-in-progress: false
+
+jobs:
+  tinyasr-generate:
+    name: Run Server-Side TinyASR & Publish Shared VTT
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      TINYASR_CACHE_DIR: ${{ runner.temp }}/wobi-tinyasr-cache
+      MODEL_PACK: ${{ inputs.model_pack || github.event.client_payload.model_pack || 'en-ru-uk' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Validate queue configuration
+        if: ${{ github.event_name == 'repository_dispatch' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'queue') }}
+        shell: bash
+        env:
+          WOBI_COORDINATOR_URL: ${{ secrets.WOBI_COORDINATOR_URL }}
+          WOBI_ASR_WORKER_SECRET: ${{ secrets.WOBI_ASR_WORKER_SECRET }}
+          WOBI_AUTHORIZED_SOURCE_URL: ${{ secrets.WOBI_AUTHORIZED_SOURCE_URL }}
+        run: |
+          set -euo pipefail
+          [[ "$WOBI_COORDINATOR_URL" == https://* ]] || { echo "::error::Set WOBI_COORDINATOR_URL as an HTTPS GitHub Actions secret."; exit 1; }
+          [[ ${#WOBI_ASR_WORKER_SECRET} -ge 24 ]] || { echo "::error::Set WOBI_ASR_WORKER_SECRET (at least 24 characters) as a GitHub Actions secret."; exit 1; }
+          [[ "$WOBI_AUTHORIZED_SOURCE_URL" == https://* ]] || { echo "::error::Set WOBI_AUTHORIZED_SOURCE_URL to the authorized HTTPS media resolver before processing queue jobs."; exit 1; }
+
+      - name: Run TinyASR runner unit tests
+        shell: bash
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
+
+      - name: Install FFmpeg and build dependencies
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mode == 'test') }}
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg build-essential curl gzip
+
+      - name: Cache compiled tinyasr-cli binary and model pack
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mode == 'test') }}
+        id: tinyasr-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wobi-tinyasr-cache
+          key: tinyasr-linux-x64-${{ env.MODEL_PACK }}-v1
+          restore-keys: |
+            tinyasr-linux-x64-
+
+      - name: Build tinyasr-cli & fetch TinyASR model pack (cached on runner — never downloaded by users)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mode == 'test') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$TINYASR_CACHE_DIR/bin" "$TINYASR_CACHE_DIR/models"
+
+          if [[ ! -x "$TINYASR_CACHE_DIR/bin/tinyasr-cli" ]]; then
+            echo "Installing Rust toolchain and building dkaraush/tinyasr C API..."
+            if ! command -v cargo >/dev/null 2>&1; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+              source "$HOME/.cargo/env"
+            fi
+            BUILD_DIR="$RUNNER_TEMP/tinyasr-src"
+            rm -rf "$BUILD_DIR"
+            git clone --depth 1 https://github.com/dkaraush/tinyasr.git "$BUILD_DIR"
+            (
+              cd "$BUILD_DIR"
+              cargo build --release --features c-api
+            )
+            cc -O3 -std=c11 -I"$BUILD_DIR/include" scripts/tinyasr_cli.c \
+              "$BUILD_DIR/target/release/libtinyasr.a" -lpthread -ldl -lm \
+              -o "$TINYASR_CACHE_DIR/bin/tinyasr-cli"
+            chmod +x "$TINYASR_CACHE_DIR/bin/tinyasr-cli"
+          else
+            echo "Using cached tinyasr-cli binary."
+          fi
+
+          if [[ ! -f "$TINYASR_CACHE_DIR/models/silero_vad.onnx" || ! -f "$TINYASR_CACHE_DIR/models/${MODEL_PACK}.tzf" ]]; then
+            python3 -m pip install --quiet -U huggingface_hub
+            python3 - "$TINYASR_CACHE_DIR/models" "$MODEL_PACK" <<'PY'
+          import gzip, shutil, sys
+          from pathlib import Path
+          from huggingface_hub import hf_hub_download
+
+          out_dir = Path(sys.argv[1])
+          pack = sys.argv[2]
+
+          def fetch_and_gunzip(remote_path: str, dest_name: str) -> None:
+              dest = out_dir / dest_name
+              if dest.exists() and dest.stat().st_size > 0:
+                  return
+              local_gz = Path(hf_hub_download(repo_id="TelegramMessenger/TinyASR", filename=remote_path))
+              tmp = dest.with_suffix(dest.suffix + ".part")
+              with gzip.open(local_gz, "rb") as src, tmp.open("wb") as dst:
+                  shutil.copyfileobj(src, dst)
+              tmp.replace(dest)
+
+          fetch_and_gunzip("models/silero_vad.onnx.gz", "silero_vad.onnx")
+          fetch_and_gunzip(f"models/{pack}.tzf.gz", f"{pack}.tzf")
+          PY
+          else
+            echo "Using cached TinyASR model pack (${MODEL_PACK}.tzf) and Silero VAD."
+          fi
+
+      - name: Run TinyASR Subtitle Runner
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mode == 'test') }}
+        shell: bash
+        env:
+          WOBI_RUNNER_MODE: ${{ inputs.mode || (github.event_name == 'repository_dispatch' && 'queue' || 'queue') }}
+          WOBI_COORDINATOR_URL: ${{ secrets.WOBI_COORDINATOR_URL }}
+          WOBI_ASR_WORKER_SECRET: ${{ secrets.WOBI_ASR_WORKER_SECRET }}
+          WOBI_AUTHORIZED_SOURCE_URL: ${{ secrets.WOBI_AUTHORIZED_SOURCE_URL }}
+          WOBI_AUTHORIZED_SOURCE_TOKEN: ${{ secrets.WOBI_AUTHORIZED_SOURCE_TOKEN }}
+          WOBI_DIRECT_MEDIA_URL: ${{ inputs.media_url || '' }}
+          WOBI_CONTENT_TYPE: ${{ inputs.content_type || github.event.client_payload.type || 'movie' }}
+          WOBI_TMDB_ID: ${{ inputs.tmdb_id || github.event.client_payload.tmdb_id || '0' }}
+          WOBI_SEASON: ${{ inputs.season || github.event.client_payload.season || '0' }}
+          WOBI_EPISODE: ${{ inputs.episode || github.event.client_payload.episode || '0' }}
+          WOBI_LANGUAGE: ${{ inputs.language || github.event.client_payload.language || 'en' }}
+          TINYASR_CLI_BIN: ${{ runner.temp }}/wobi-tinyasr-cache/bin/tinyasr-cli
+          TINYASR_MODEL_PATH: ${{ runner.temp }}/wobi-tinyasr-cache/models/${{ env.MODEL_PACK }}.tzf
+          TINYASR_VAD_PATH: ${{ runner.temp }}/wobi-tinyasr-cache/models/silero_vad.onnx
+          TINYASR_MODEL_VERSION: ${{ github.event.client_payload.model_version || 'tinyasr-v1' }}
+          GITHUB_SUBTITLES_REPO: ${{ github.repository }}
+          GITHUB_SUBTITLES_BRANCH: ${{ github.ref_name }}
+        run: python3 scripts/tinyasr_runner.py
+
+      - name: Commit direct-mode TinyASR VTT outputs
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'direct' }}
+        shell: bash
+        run: |
+          git config user.name "wobi-subtitles-bot"
+          git config user.email "wobi-subtitles-bot@users.noreply.github.com"
+
+          git add movies/ tv/ || true
+
+          if git diff --cached --quiet; then
+            echo "No direct TinyASR subtitle changes to commit."
+            exit 0
+          fi
+
+          git commit -m "chore(subtitles): publish TinyASR VTT chunks & manifest [skip ci]"
+
+          for attempt in 1 2 3; do
+            git rebase --abort 2>/dev/null || true
+            if git fetch origin "${{ github.ref_name }}" \
+              && git pull --rebase --autostash -X ours origin "${{ github.ref_name }}" \
+              && git push origin "HEAD:${{ github.ref_name }}"; then
+              echo "Pushed TinyASR subtitles on attempt $attempt."
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            sleep $((attempt * 3))
+          done
+
+          echo "Failed to push TinyASR subtitles after 3 attempts."
+          exit 1
