@@ -1,0 +1,114 @@
+name: Align English Subtitles to Target Media (Wobi)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'movies/**/en/manifest.json'
+      - 'tv/**/en/manifest.json'
+  workflow_dispatch:
+    inputs:
+      target_manifest:
+        description: 'Manifest, e.g. movies/550/en/manifest.json or tv/1396/s1/e2/en/manifest.json'
+        required: true
+        type: string
+      reference_media_url:
+        description: 'Optional direct HTTPS URL to authorized, unencrypted target media. Inputs are visible to repository collaborators; do not paste signed/private URLs.'
+        required: false
+        type: string
+      max_candidates:
+        description: 'Maximum candidates to test (1–20)'
+        required: false
+        default: '8'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wobi-align-subtitles-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  align:
+    name: Align candidate subtitles against target audio
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout subtitle repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: scripts/requirements-align.txt
+
+      - name: Run worker unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Install FFmpeg
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.reference_media_url != '' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install ALASS
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.reference_media_url != '' }}
+        run: |
+          curl -fsSL https://github.com/kaegi/alass/releases/download/v2.0.0/alass-linux64 -o /usr/local/bin/alass
+          chmod 0755 /usr/local/bin/alass
+
+      - name: Install FFsubsync
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.reference_media_url != '' }}
+        run: python -m pip install -r scripts/requirements-align.txt
+
+      - name: Run conservative alignment
+        env:
+          WOBI_BEFORE_SHA: ${{ github.event.before }}
+          WOBI_AFTER_SHA: ${{ github.sha }}
+          WOBI_TARGET_MANIFEST: ${{ inputs.target_manifest || '' }}
+          WOBI_REFERENCE_MEDIA_URL: ${{ inputs.reference_media_url || '' }}
+          WOBI_MAX_CANDIDATES: ${{ inputs.max_candidates || '8' }}
+          WOBI_REFERENCE_ALLOWED_HOSTS: ${{ vars.WOBI_REFERENCE_ALLOWED_HOSTS }}
+          WOBI_REFERENCE_HEADERS_JSON: ${{ secrets.WOBI_REFERENCE_HEADERS_JSON }}
+          ALASS_BIN: /usr/local/bin/alass
+        run: python scripts/align_subtitles.py
+
+      - name: Upload alignment reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wobi-alignment-report-${{ github.run_id }}
+          path: alignment-reports/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Commit a verified synchronized VTT
+        if: success() && github.event_name == 'workflow_dispatch' && inputs.reference_media_url != ''
+        shell: bash
+        run: |
+          git config user.name "wobi-subtitles-bot"
+          git config user.email "wobi-subtitles-bot@users.noreply.github.com"
+          git add movies/ tv/
+          if git diff --cached --quiet; then
+            echo "No verified synchronized subtitle to commit."
+            exit 0
+          fi
+          git commit -m "chore(subtitles): publish verified audio-aligned VTT [skip ci]"
+          BRANCH="${GITHUB_REF_NAME}"
+          for attempt in 1 2 3; do
+            git fetch origin "$BRANCH"
+            git pull --rebase origin "$BRANCH"
+            if git push origin "HEAD:${BRANCH}"; then
+              echo "Published verified synchronized subtitle."
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            sleep $((attempt * 3))
+          done
+          echo "Could not push synchronized subtitle after three attempts."
+          exit 1
