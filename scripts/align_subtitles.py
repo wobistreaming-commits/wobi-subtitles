@@ -269,6 +269,7 @@ def usable_candidates(manifest: dict) -> list[dict]:
         if isinstance(item, dict)
         and not item.get("is_progressive")
         and isinstance(item.get("file"), str)
+        and Path(item["file"]).name == item["file"]
         and item["file"].lower().endswith(".vtt")
     ]
 
