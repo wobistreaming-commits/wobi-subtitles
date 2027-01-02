@@ -62,7 +62,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: wobi-tinyasr-${{ github.event.client_payload.asset_key || inputs.asset_key || 'queue' }}
+  group: wobi-tinyasr-${{ github.event.client_payload.asset_key || github.event.inputs.asset_key || 'queue' }}
   cancel-in-progress: false
 
 jobs:
@@ -72,8 +72,7 @@ jobs:
     timeout-minutes: 45
 
     env:
-      TINYASR_CACHE_DIR: ${{ runner.temp }}/wobi-tinyasr-cache
-      MODEL_PACK: ${{ inputs.model_pack || github.event.client_payload.model_pack || 'en-ru-uk' }}
+      MODEL_PACK: ${{ github.event.inputs.model_pack || github.event.client_payload.model_pack || 'en-ru-uk' }}
 
     steps:
       - name: Checkout repository
@@ -108,6 +107,8 @@ jobs:
 
       - name: Build tinyasr-cli & fetch TinyASR model pack (cached on runner — never downloaded by users)
         shell: bash
+        env:
+          TINYASR_CACHE_DIR: ${{ runner.temp }}/wobi-tinyasr-cache
         run: |
           set -euo pipefail
           mkdir -p "$TINYASR_CACHE_DIR/bin" "$TINYASR_CACHE_DIR/models"
@@ -163,15 +164,15 @@ jobs:
       - name: Run TinyASR Subtitle Runner
         shell: bash
         env:
-          WOBI_RUNNER_MODE: ${{ inputs.mode || (github.event_name == 'repository_dispatch' && 'queue' || 'queue') }}
+          WOBI_RUNNER_MODE: ${{ github.event.inputs.mode || 'queue' }}
           WOBI_COORDINATOR_URL: ${{ secrets.WOBI_COORDINATOR_URL }}
           WOBI_ASR_WORKER_SECRET: ${{ secrets.WOBI_ASR_WORKER_SECRET }}
-          WOBI_DIRECT_MEDIA_URL: ${{ inputs.media_url || '' }}
-          WOBI_CONTENT_TYPE: ${{ inputs.content_type || github.event.client_payload.type || 'movie' }}
-          WOBI_TMDB_ID: ${{ inputs.tmdb_id || github.event.client_payload.tmdb_id || '0' }}
-          WOBI_SEASON: ${{ inputs.season || github.event.client_payload.season || '0' }}
-          WOBI_EPISODE: ${{ inputs.episode || github.event.client_payload.episode || '0' }}
-          WOBI_LANGUAGE: ${{ inputs.language || github.event.client_payload.language || 'en' }}
+          WOBI_DIRECT_MEDIA_URL: ${{ github.event.inputs.media_url || '' }}
+          WOBI_CONTENT_TYPE: ${{ github.event.inputs.content_type || github.event.client_payload.type || 'movie' }}
+          WOBI_TMDB_ID: ${{ github.event.inputs.tmdb_id || github.event.client_payload.tmdb_id || '0' }}
+          WOBI_SEASON: ${{ github.event.inputs.season || github.event.client_payload.season || '0' }}
+          WOBI_EPISODE: ${{ github.event.inputs.episode || github.event.client_payload.episode || '0' }}
+          WOBI_LANGUAGE: ${{ github.event.inputs.language || github.event.client_payload.language || 'en' }}
           TINYASR_CLI_BIN: ${{ runner.temp }}/wobi-tinyasr-cache/bin/tinyasr-cli
           TINYASR_MODEL_PATH: ${{ runner.temp }}/wobi-tinyasr-cache/models/${{ env.MODEL_PACK }}.tzf
           TINYASR_VAD_PATH: ${{ runner.temp }}/wobi-tinyasr-cache/models/silero_vad.onnx
@@ -181,7 +182,7 @@ jobs:
         run: python3 scripts/tinyasr_runner.py
 
       - name: Commit direct-mode TinyASR VTT outputs
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'direct' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'direct' }}
         shell: bash
         run: |
           git config user.name "wobi-subtitles-bot"
