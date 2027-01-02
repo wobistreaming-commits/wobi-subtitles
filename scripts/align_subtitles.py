@@ -150,8 +150,10 @@ def validate_reference_url(raw: str) -> str:
     if not addresses or any(not ipaddress.ip_address(value).is_global for value in addresses):
         raise ValueError("Reference host must resolve only to public IP addresses")
     allowed = [x.strip().lower().lstrip(".") for x in os.getenv("WOBI_REFERENCE_ALLOWED_HOSTS", "").split(",") if x.strip()]
-    if not allowed or not any(host == item or host.endswith("." + item) for item in allowed):
-        raise ValueError("Reference host is not on WOBI_REFERENCE_ALLOWED_HOSTS allowlist")
+    # The allowlist is optional for ordinary credential-free public HTTPS media.
+    # When configured, it remains an additional host restriction.
+    if allowed and not any(host == item or host.endswith("." + item) for item in allowed):
+        raise ValueError("Reference host is not on the configured WOBI_REFERENCE_ALLOWED_HOSTS allowlist")
     return raw.strip()
 
 
@@ -159,6 +161,10 @@ def make_ffmpeg_headers() -> str | None:
     raw = os.getenv("WOBI_REFERENCE_HEADERS_JSON", "").strip()
     if not raw:
         return None
+    # Extra headers may contain credentials or session-specific values. Keep
+    # the host allowlist mandatory whenever custom headers are supplied.
+    if not os.getenv("WOBI_REFERENCE_ALLOWED_HOSTS", "").strip():
+        raise ValueError("WOBI_REFERENCE_ALLOWED_HOSTS is required when WOBI_REFERENCE_HEADERS_JSON is configured")
     try:
         values = json.loads(raw)
     except json.JSONDecodeError as exc:
