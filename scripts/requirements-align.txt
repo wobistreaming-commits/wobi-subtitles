@@ -1,0 +1,2 @@
+# Keep pinned and validate against the repository's real media test set before upgrading.
+ffsubsync==0.5.1
