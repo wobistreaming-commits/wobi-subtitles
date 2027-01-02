@@ -31,7 +31,7 @@ import threading
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -221,26 +221,69 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+DEFAULT_MEDIA_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+
+
+def _with_default_user_agent(headers: Optional[Dict[str, str]]) -> Dict[str, str]:
+    safe = sanitize_media_headers(headers or {})
+    if "User-Agent" not in safe:
+        safe["User-Agent"] = DEFAULT_MEDIA_USER_AGENT
+    return safe
+
+
+def _sanitize_ffmpeg_stderr(stderr: str) -> str:
+    cleaned = re.sub(r"https?://\S+", "<url>", stderr or "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:200]
+
+
+def is_hls_url(media_url: str) -> bool:
+    try:
+        path = urlsplit(str(media_url or "")).path.lower()
+    except ValueError:
+        return False
+    return path.endswith(".m3u8") or ".m3u8" in path
+
+
+def _open_preflight(safe_url: str, request_headers: Dict[str, str]) -> str:
+    request = urllib.request.Request(safe_url, headers=request_headers, method="GET")
+    opener = urllib.request.build_opener(_SafeRedirectHandler)
+    response = opener.open(request, timeout=18)
+    try:
+        status = getattr(response, "status", 200)
+        if status in HTTP_ACCESS_BLOCK_CODES:
+            raise SourceAccessBlockedError(f"SOURCE_HTTP_{status}")
+        if status >= 400:
+            raise RuntimeError(f"SOURCE_HTTP_{status}")
+        return validate_public_https_media_url(response.geturl())
+    finally:
+        response.close()
+
+
 def preflight_media_source(media_url: str, headers: Optional[Dict[str, str]] = None) -> str:
     """Check provider reachability, validate redirects, and return the final public HTTPS URL."""
     safe_url = validate_public_https_media_url(media_url)
-    request_headers = sanitize_media_headers(headers or {})
-    request_headers["Range"] = "bytes=0-0"
-    request = urllib.request.Request(safe_url, headers=request_headers, method="GET")
-    opener = urllib.request.build_opener(_SafeRedirectHandler)
+    base_headers = _with_default_user_agent(headers)
+    range_headers = dict(base_headers)
+    range_headers["Range"] = "bytes=0-0"
     try:
-        response = opener.open(request, timeout=18)
-        try:
-            status = getattr(response, "status", 200)
-            if status in HTTP_ACCESS_BLOCK_CODES:
-                raise SourceAccessBlockedError(f"SOURCE_HTTP_{status}")
-            if status >= 400:
-                raise RuntimeError(f"SOURCE_HTTP_{status}")
-            final_url = validate_public_https_media_url(response.geturl())
-        finally:
-            response.close()
-        return final_url
+        return _open_preflight(safe_url, range_headers)
     except urllib.error.HTTPError as exc:
+        if exc.code in (400, 405, 416):
+            # Some HLS playlists/CDNs reject byte-range probes; retry once without Range.
+            try:
+                return _open_preflight(safe_url, base_headers)
+            except urllib.error.HTTPError as retry_exc:
+                if retry_exc.code in HTTP_ACCESS_BLOCK_CODES:
+                    raise SourceAccessBlockedError(f"SOURCE_HTTP_{retry_exc.code}") from retry_exc
+                raise RuntimeError(f"SOURCE_HTTP_{retry_exc.code}") from retry_exc
+            except SourceAccessBlockedError:
+                raise
+            except (urllib.error.URLError, TimeoutError, OSError) as retry_exc:
+                raise RuntimeError("SOURCE_PREFLIGHT_FAILED") from retry_exc
         if exc.code in HTTP_ACCESS_BLOCK_CODES:
             raise SourceAccessBlockedError(f"SOURCE_HTTP_{exc.code}") from exc
         raise RuntimeError(f"SOURCE_HTTP_{exc.code}") from exc
@@ -264,11 +307,12 @@ def build_ffmpeg_extract_wav_cmd(
     start_sec: float,
     duration_sec: float,
     headers: Optional[Dict[str, str]] = None,
+    allow_hls_extensions: bool = False,
 ) -> List[str]:
     """Build a shell-free FFmpeg command producing 16 kHz mono PCM s16le WAV."""
     if start_sec < 0 or duration_sec <= 0:
         raise ValueError("Invalid FFmpeg segment range")
-    safe_headers = build_http_header_block(headers)
+    safe_headers = build_http_header_block(_with_default_user_agent(headers))
     command = [
         ffmpeg_bin,
         "-nostdin",
@@ -277,11 +321,15 @@ def build_ffmpeg_extract_wav_cmd(
         "error",
         "-protocol_whitelist",
         "https,tls,tcp,crypto,data",
+    ]
+    if allow_hls_extensions or is_hls_url(input_path_or_url):
+        command.extend(["-allowed_extensions", "ALL"])
+    command.extend([
         "-ss",
         f"{start_sec:.3f}",
         "-t",
         f"{duration_sec:.3f}",
-    ]
+    ])
     if safe_headers:
         command.extend(["-headers", safe_headers])
     command.extend([
@@ -302,37 +350,183 @@ def build_ffmpeg_extract_wav_cmd(
     return command
 
 
+def parse_hls_vod_duration_ms(playlist_text: str) -> Optional[int]:
+    """Sum #EXTINF segment durations for a VOD HLS media playlist (#EXT-X-ENDLIST)."""
+    if not playlist_text or not playlist_text.lstrip().startswith("#EXTM3U"):
+        return None
+    if "#EXT-X-ENDLIST" not in playlist_text:
+        return None
+    total_sec = 0.0
+    found = False
+    for raw_line in playlist_text.splitlines():
+        line = raw_line.strip()
+        if line.startswith("#EXTINF:"):
+            raw_dur = line[8:].split(",", 1)[0].strip()
+            try:
+                dur = float(raw_dur)
+            except ValueError:
+                continue
+            if dur > 0 and dur < 36000:
+                total_sec += dur
+                found = True
+    return int(round(total_sec * 1000.0)) if found and total_sec > 0 else None
+
+
+def _extract_first_hls_variant_url(playlist_text: str, base_url: str) -> Optional[str]:
+    lines = [ln.strip() for ln in playlist_text.splitlines()]
+    for idx, line in enumerate(lines):
+        if line.startswith("#EXT-X-STREAM-INF"):
+            for next_ln in lines[idx + 1 :]:
+                if not next_ln or next_ln.startswith("#"):
+                    continue
+                return urljoin(base_url, next_ln)
+    return None
+
+
+def probe_hls_playlist_duration_ms(
+    media_source: str,
+    headers: Optional[Dict[str, str]] = None,
+    *,
+    _depth: int = 0,
+) -> Tuple[bool, Optional[int]]:
+    """Fetch an HLS playlist (up to 2 MB) to detect HLS and compute VOD duration from #EXTINF."""
+    if _depth > 2:
+        return False, None
+    safe_url = validate_public_https_media_url(media_source)
+    req_headers = _with_default_user_agent(headers)
+    request = urllib.request.Request(safe_url, headers=req_headers, method="GET")
+    opener = urllib.request.build_opener(_SafeRedirectHandler)
+    try:
+        response = opener.open(request, timeout=18)
+        try:
+            status = getattr(response, "status", 200)
+            if status in HTTP_ACCESS_BLOCK_CODES:
+                raise SourceAccessBlockedError(f"SOURCE_HTTP_{status}")
+            if status >= 400:
+                return False, None
+            final_url = validate_public_https_media_url(response.geturl())
+            raw = response.read(2 * 1024 * 1024)
+        finally:
+            response.close()
+    except urllib.error.HTTPError as exc:
+        if exc.code in HTTP_ACCESS_BLOCK_CODES:
+            raise SourceAccessBlockedError(f"SOURCE_HTTP_{exc.code}") from exc
+        return False, None
+    except SourceAccessBlockedError:
+        raise
+    except Exception:
+        return False, None
+
+    text = raw.decode("utf-8", errors="ignore").lstrip("\ufeff")
+    if not text.lstrip().startswith("#EXTM3U"):
+        return False, None
+
+    vod_ms = parse_hls_vod_duration_ms(text)
+    if vod_ms is not None:
+        return True, vod_ms
+
+    variant_url = _extract_first_hls_variant_url(text, final_url)
+    if variant_url:
+        try:
+            _, variant_ms = probe_hls_playlist_duration_ms(variant_url, headers, _depth=_depth + 1)
+            return True, variant_ms
+        except SourceAccessBlockedError:
+            raise
+        except Exception:
+            return True, None
+    return True, None
+
+
+def _parse_ffprobe_duration_ms(stdout: str) -> Optional[int]:
+    best = 0.0
+    for line in (stdout or "").splitlines():
+        token = line.strip()
+        if not token or token.upper() == "N/A":
+            continue
+        try:
+            val = float(token)
+        except ValueError:
+            continue
+        if val > best and val < 86400 * 7:
+            best = val
+    return int(round(best * 1000.0)) if best > 0 else None
+
+
+def _run_ffprobe_duration(
+    ffprobe_bin: str,
+    safe_url: str,
+    header_block: str,
+    *,
+    allow_hls_extensions: bool,
+) -> Tuple[Optional[int], int, str]:
+    command = [ffprobe_bin, "-v", "error", "-protocol_whitelist", "https,tls,tcp,crypto,data"]
+    if allow_hls_extensions:
+        command.extend(["-allowed_extensions", "ALL"])
+    if header_block:
+        command.extend(["-headers", header_block])
+    command.extend([
+        "-show_entries",
+        "format=duration:stream=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        safe_url,
+    ])
+    proc = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+    if proc.returncode != 0:
+        _raise_for_provider_access_error(proc.stderr)
+        return None, proc.returncode, proc.stderr or ""
+    return _parse_ffprobe_duration_ms(proc.stdout), 0, proc.stderr or ""
+
+
 def probe_duration_ms(
     ffprobe_bin: str,
     media_source: str,
     headers: Optional[Dict[str, str]] = None,
 ) -> Optional[int]:
-    """Query media duration via ffprobe using safe HTTP headers and shell-free arguments."""
-    if not shutil.which(ffprobe_bin):
-        return None
+    """Query media duration via ffprobe (with HLS #EXTINF VOD fallback) using safe headers."""
     safe_url = validate_public_https_media_url(media_source)
-    header_block = build_http_header_block(headers)
-    command = [ffprobe_bin, "-v", "error", "-protocol_whitelist", "https,tls,tcp,crypto,data"]
-    if header_block:
-        command.extend(["-headers", header_block])
-    command.extend([
-        "-show_entries",
-        "format=duration",
-        "-of",
-        "default=noprint_wrappers=1:nokey=1",
-        safe_url,
-    ])
-    try:
-        proc = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
-        if proc.returncode != 0:
-            _raise_for_provider_access_error(proc.stderr)
-            return None
-        val = float(proc.stdout.strip())
-        return int(val * 1000) if val > 0 else None
-    except SourceAccessBlockedError:
-        raise
-    except Exception:
-        return None
+    allow_hls = is_hls_url(safe_url)
+    header_block = build_http_header_block(_with_default_user_agent(headers))
+
+    if shutil.which(ffprobe_bin):
+        try:
+            duration_ms, rc, stderr = _run_ffprobe_duration(
+                ffprobe_bin,
+                safe_url,
+                header_block,
+                allow_hls_extensions=allow_hls,
+            )
+            if duration_ms is not None:
+                return duration_ms
+            if not allow_hls and "allowed_extensions" in stderr.lower():
+                allow_hls = True
+                duration_ms, rc, stderr = _run_ffprobe_duration(
+                    ffprobe_bin,
+                    safe_url,
+                    header_block,
+                    allow_hls_extensions=True,
+                )
+                if duration_ms is not None:
+                    return duration_ms
+            LOG.warning(
+                "ffprobe duration unavailable (rc=%d, hls_flag=%s, err=%s)",
+                rc,
+                allow_hls,
+                _sanitize_ffmpeg_stderr(stderr) or "N/A",
+            )
+        except SourceAccessBlockedError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("ffprobe duration exception (%s)", type(exc).__name__)
+
+    # Fallback for HLS VOD playlists (including extensionless tokenized proxy URLs)
+    detected_hls, hls_duration_ms = probe_hls_playlist_duration_ms(safe_url, headers)
+    if hls_duration_ms is not None:
+        LOG.info("Resolved HLS VOD duration via #EXTINF fallback (%d ms).", hls_duration_ms)
+        return hls_duration_ms
+    if detected_hls:
+        LOG.warning("Detected HLS playlist but could not determine VOD duration (#EXT-X-ENDLIST missing or empty).")
+    return None
 
 
 
@@ -627,11 +821,12 @@ def run_queue_job(
         )
         return "blocked_source_access"
     except Exception as exc:  # noqa: BLE001
-        LOG.warning("Source preflight failed for %s (%s).", asset_key, type(exc).__name__)
+        safe_code = str(exc)[:60] if str(exc).startswith("SOURCE_") else type(exc).__name__
+        LOG.warning("Source preflight failed for %s (%s).", asset_key, safe_code)
         client.fail(
             asset_key=asset_key,
             lease_token=lease_token,
-            error_code="SOURCE_PREFLIGHT_FAILED",
+            error_code=safe_code if safe_code.startswith("SOURCE_") else "SOURCE_PREFLIGHT_FAILED",
             blocked_source_access=False,
             retry_after_seconds=300,
         )
@@ -721,6 +916,7 @@ def run_queue_job(
                     except (TypeError, ValueError, OverflowError) as exc:
                         raise SourceAccessBlockedError("SOURCE_ACCESS_EXPIRED") from exc
 
+                allow_hls_ext = is_hls_url(media_source)
                 cmd = build_ffmpeg_extract_wav_cmd(
                     cfg.ffmpeg_bin,
                     media_source,
@@ -728,10 +924,29 @@ def run_queue_job(
                     start_sec=start_ms / 1000.0,
                     duration_sec=(extract_end_ms - start_ms) / 1000.0,
                     headers=media_headers,
+                    allow_hls_extensions=allow_hls_ext,
                 )
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, check=False)
+                if proc.returncode != 0 and not allow_hls_ext and "allowed_extensions" in (proc.stderr or "").lower():
+                    cmd = build_ffmpeg_extract_wav_cmd(
+                        cfg.ffmpeg_bin,
+                        media_source,
+                        wav_path,
+                        start_sec=start_ms / 1000.0,
+                        duration_sec=(extract_end_ms - start_ms) / 1000.0,
+                        headers=media_headers,
+                        allow_hls_extensions=True,
+                    )
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, check=False)
                 if proc.returncode != 0:
                     _raise_for_provider_access_error(proc.stderr)
+                    LOG.warning(
+                        "FFmpeg extract failed for %s chunk %d (rc=%d, err=%s)",
+                        asset_key,
+                        chunk_index,
+                        proc.returncode,
+                        _sanitize_ffmpeg_stderr(proc.stderr),
+                    )
                     raise RuntimeError(f"FFMPEG_EXTRACT_FAILED_{proc.returncode}")
 
                 raw_cues = engine.transcribe_wav_chunk(wav_path, offset_ms=start_ms, language=language)
@@ -949,15 +1164,29 @@ def main() -> int:
 
     client = CoordinatorClient(cfg.coordinator_url, cfg.worker_secret, cfg.worker_id, cfg.lease_seconds)
     processed = 0
-    while processed < cfg.max_jobs:
+    claim_rejections = 0
+    outcomes: Dict[str, int] = {}
+    while processed < cfg.max_jobs and claim_rejections < 10:
         lease_token = secrets.token_urlsafe(32)
         job = client.claim(lease_token)
         if not job.get("claimed"):
-            LOG.info("No pending TinyASR jobs in queue (processed=%d).", processed)
+            err_code = str(job.get("error_code", "") or "").strip()
+            status = str(job.get("status", "") or "").strip()
+            if err_code or status == "blocked_source_access":
+                LOG.warning("Coordinator rejected a claimable job (%s / %s); checking next job.", status or "rejected", err_code or "UNKNOWN")
+                claim_rejections += 1
+                outcomes["claim_rejected"] = outcomes.get("claim_rejected", 0) + 1
+                continue
+            LOG.info("No pending TinyASR jobs in queue (processed=%d, claim_rejections=%d).", processed, claim_rejections)
             break
         result = run_queue_job(cfg, client, engine, job, lease_token)
+        outcomes[result] = outcomes.get(result, 0) + 1
         LOG.info("Processed job %s -> %s", job.get("asset_key"), result)
         processed += 1
+    completed = outcomes.get("completed", 0)
+    LOG.info("TinyASR queue summary: processed=%d completed=%d outcomes=%s", processed, completed, outcomes)
+    if (processed > 0 or claim_rejections > 0) and completed == 0:
+        print(f"::warning::TinyASR queue finished with 0 completed jobs (outcomes={outcomes}).")
     return 0
 
 
