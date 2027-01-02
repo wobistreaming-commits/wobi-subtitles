@@ -20,12 +20,15 @@ from tinyasr_runner import (  # noqa: E402
     RunnerConfig,
     SourceAccessBlockedError,
     _extract_existing_completed_chunks,
+    _sanitize_ffmpeg_stderr,
     build_asset_key,
     build_base_dir,
     build_ffmpeg_extract_wav_cmd,
     build_http_header_block,
+    parse_hls_vod_duration_ms,
     parse_tinyasr_jsonl,
     preflight_media_source,
+    probe_duration_ms,
     run_queue_job,
     sanitize_media_headers,
     validate_public_https_media_url,
@@ -267,6 +270,35 @@ class TinyAsrRunnerTests(unittest.TestCase):
         self.assertIn("Referer: https://provider.example/watch", header_block)
         self.assertIn("User-Agent: Wobi", header_block)
         self.assertNotIn("Cookie", header_block)
+        self.assertIn("-allowed_extensions", cmd)
+        mp4_cmd = build_ffmpeg_extract_wav_cmd(
+            "ffmpeg",
+            "https://media.example.test/video.mp4",
+            Path("/tmp/a.wav"),
+            start_sec=0.0,
+            duration_sec=60.0,
+        )
+        self.assertNotIn("-allowed_extensions", mp4_cmd)
+
+    def test_hls_vod_duration_parser_and_stderr_sanitizer(self) -> None:
+        vod = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.000,\nseg0.jpg\n#EXTINF:4.500,\nseg1.jpg\n#EXT-X-ENDLIST\n"
+        live = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.000,\nseg0.ts\n"
+        self.assertEqual(parse_hls_vod_duration_ms(vod), 10_500)
+        self.assertIsNone(parse_hls_vod_duration_ms(live))
+        sanitized = _sanitize_ffmpeg_stderr("Error opening https://cdn.example/master.m3u8?token=SECRET123: 403")
+        self.assertNotIn("SECRET123", sanitized)
+        self.assertIn("<url>", sanitized)
+
+    @patch("tinyasr_runner.probe_hls_playlist_duration_ms", return_value=(True, 123_456))
+    @patch("tinyasr_runner.subprocess.run")
+    @patch("tinyasr_runner.shutil.which", return_value="/usr/bin/ffprobe")
+    @patch("tinyasr_runner.validate_public_https_media_url", return_value="https://media.example.test/stream?token=abc")
+    def test_probe_duration_falls_back_to_hls_extinf_when_ffprobe_returns_na(
+        self, _url_mock, _which_mock, run_mock, _hls_mock
+    ) -> None:
+        proc = MagicMock(returncode=0, stdout="N/A\nN/A\n", stderr="")
+        run_mock.return_value = proc
+        self.assertEqual(probe_duration_ms("ffprobe", "https://media.example.test/stream?token=abc"), 123_456)
 
     @patch("tinyasr_runner.urllib.request.build_opener")
     @patch("tinyasr_runner.validate_public_https_media_url", return_value="https://media.example.test/blocked.m3u8")
@@ -284,6 +316,27 @@ class TinyAsrRunnerTests(unittest.TestCase):
                 )
                 with self.assertRaises(SourceAccessBlockedError):
                     preflight_media_source("https://media.example.test/blocked.m3u8")
+
+    @patch("tinyasr_runner.urllib.request.build_opener")
+    @patch("tinyasr_runner.validate_public_https_media_url", return_value="https://media.example.test/master.m3u8")
+    def test_preflight_retries_without_range_on_405_or_416(self, _url_mock, opener_mock) -> None:
+        ok_resp = MagicMock()
+        ok_resp.status = 200
+        ok_resp.geturl.return_value = "https://media.example.test/master.m3u8"
+        opener = MagicMock()
+        opener.open.side_effect = [
+            urllib.error.HTTPError("https://media.example.test/master.m3u8", 405, "Method Not Allowed", {}, None),
+            ok_resp,
+        ]
+        opener_mock.return_value = opener
+        final_url = preflight_media_source("https://media.example.test/master.m3u8")
+        self.assertEqual(final_url, "https://media.example.test/master.m3u8")
+        self.assertEqual(opener.open.call_count, 2)
+        first_req = opener.open.call_args_list[0].args[0]
+        second_req = opener.open.call_args_list[1].args[0]
+        self.assertIn("Range", first_req.headers)
+        self.assertNotIn("Range", second_req.headers)
+        self.assertIn("User-agent", second_req.headers)
 
     def test_blocked_source_access_never_fabricates_transcript(self) -> None:
         cfg = RunnerConfig(
