@@ -1,7 +1,9 @@
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -47,6 +49,34 @@ class GateTests(unittest.TestCase):
         valid, reason = worker.validate_times([(3000, 4000), (1000, 2000)], 2, 5000)
         self.assertFalse(valid)
         self.assertIn("non-monotonic", reason)
+
+
+class ReferenceUrlTests(unittest.TestCase):
+    @patch(
+        "align_subtitles.socket.getaddrinfo",
+        return_value=[(2, 1, 6, "", ("93.184.216.34", 443))],
+    )
+    def test_public_https_url_works_without_optional_allowlist(self, _mock_dns):
+        with patch.dict(os.environ, {"WOBI_REFERENCE_ALLOWED_HOSTS": "", "WOBI_REFERENCE_HEADERS_JSON": ""}):
+            url = "https://media.example.test/video.mp4"
+            self.assertEqual(worker.validate_reference_url(url), url)
+
+    @patch(
+        "align_subtitles.socket.getaddrinfo",
+        return_value=[(2, 1, 6, "", ("93.184.216.34", 443))],
+    )
+    def test_configured_allowlist_still_restricts_hosts(self, _mock_dns):
+        with patch.dict(os.environ, {"WOBI_REFERENCE_ALLOWED_HOSTS": "approved.example.test"}):
+            with self.assertRaisesRegex(ValueError, "allowlist"):
+                worker.validate_reference_url("https://media.example.test/video.mp4")
+
+    def test_custom_headers_still_require_host_allowlist(self):
+        with patch.dict(
+            os.environ,
+            {"WOBI_REFERENCE_ALLOWED_HOSTS": "", "WOBI_REFERENCE_HEADERS_JSON": '{"User-Agent":"Wobi"}'},
+        ):
+            with self.assertRaisesRegex(ValueError, "is required"):
+                worker.make_ffmpeg_headers()
 
 
 class SafeDefaultTests(unittest.TestCase):
